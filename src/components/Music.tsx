@@ -388,7 +388,7 @@ export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onE
             type="range"
             min={0}
             max={1}
-            step={0.05}
+            step={0.01}
             value={muted ? 0 : volume}
             onChange={(e) => {
               setVolume(Number(e.target.value));
