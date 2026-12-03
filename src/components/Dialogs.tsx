@@ -15,11 +15,14 @@ export function TargetDialog({
   type,
   onPick,
   onClose,
+  presetPlayer,
 }: {
   view: GameView;
   type: TargetKind;
   onPick: (target: ActionTarget) => void;
   onClose: () => void;
+  /** Rival ya elegido (al soltar la carta sobre él). */
+  presetPlayer?: string;
 }) {
   const me = view.players.find((p) => p.id === view.you)!;
   const rivals = view.players.filter((p) => p.id !== view.you);
@@ -36,7 +39,7 @@ export function TargetDialog({
             <div className="mb-1 text-sm font-bold">{o.id === view.you ? 'Tus rebaños' : o.name}</div>
             <div className="flex flex-wrap gap-3">
               {flocks.map((f) => (
-                <FlockView key={f.type} flock={f} config={cfg} highlight onClick={() => onPick(make(o, f))} />
+                <FlockView key={f.type} flock={f} config={cfg} highlight flip={false} onClick={() => onPick(make(o, f))} />
               ))}
             </div>
           </div>
@@ -55,7 +58,7 @@ export function TargetDialog({
       content = (
         <div className="flex flex-wrap gap-2">
           {cards.map((c) => (
-            <CardView key={c.id} card={c} config={cfg} size="sm" highlight onClick={() => onPick({ kind: 'discardCard', cardId: c.id })} />
+            <CardView key={c.id} card={c} config={cfg} size="sm" highlight flip={false} onClick={() => onPick({ kind: 'discardCard', cardId: c.id })} />
           ))}
         </div>
       );
@@ -73,7 +76,7 @@ export function TargetDialog({
       );
       break;
     case 'request':
-      content = <RequestPicker view={view} rivals={rivals} onPick={onPick} />;
+      content = <RequestPicker view={view} rivals={rivals} onPick={onPick} preset={presetPlayer} />;
       break;
     case 'expose':
       content = flockPicker(rivals, (_, f) => !f.exposedBy, (o, f) => ({ kind: 'flock', playerId: o.id, flockType: f.type }));
@@ -128,6 +131,7 @@ function FieldPicker({ view, onPick }: { view: GameView; onPick: (t: ActionTarge
             key={c.id}
             card={c}
             config={view.config}
+            flip={false}
             selected={sel.includes(c.id)}
             onClick={() => setSel((s) => (s.includes(c.id) ? s.filter((x) => x !== c.id) : s.length < need ? [...s, c.id] : s))}
           />
@@ -140,8 +144,8 @@ function FieldPicker({ view, onPick }: { view: GameView; onPick: (t: ActionTarge
   );
 }
 
-function RequestPicker({ view, rivals, onPick }: { view: GameView; rivals: PlayerView[]; onPick: (t: ActionTarget) => void }) {
-  const [who, setWho] = useState<string | null>(null);
+function RequestPicker({ view, rivals, onPick, preset }: { view: GameView; rivals: PlayerView[]; onPick: (t: ActionTarget) => void; preset?: string }) {
+  const [who, setWho] = useState<string | null>(preset ?? null);
   const cfg = view.config;
   if (!who)
     return (
@@ -199,7 +203,7 @@ function SnatchPicker({ view, onPick }: { view: GameView; onPick: (t: ActionTarg
           <div className="flex flex-wrap gap-4">
             {o.flocks.map((f) => (
               <div key={f.type} className="flex flex-col items-start gap-1">
-                <FlockView flock={f} config={view.config} />
+                <FlockView flock={f} config={view.config} flip={false} />
                 <div className="flex gap-1">
                   <Btn variant="secondary" className="text-xs" onClick={() => onPick({ kind: 'snatch', playerId: o.id, flockType: f.type, mode: 'card' })}>
                     Arrancar carta
@@ -271,6 +275,7 @@ export function ChoiceDialog({ view, onAnswer }: { view: GameView; onAnswer: (a:
             card={card}
             config={view.config}
             size="sm"
+            flip={false}
             selected={sel.includes(card.id)}
             onClick={() => setSel((s) => (s.includes(card.id) ? s.filter((x) => x !== card.id) : s.length < need ? [...s, card.id] : [...s.slice(1), card.id]))}
           />
@@ -291,7 +296,7 @@ export function DiscardViewer({ view, onClose }: { view: GameView; onClose: () =
       ) : (
         <div className="flex flex-wrap gap-2">
           {[...view.discard].reverse().map((c) => (
-            <CardView key={c.id} card={c} config={view.config} size="sm" />
+            <CardView key={c.id} card={c} config={view.config} size="sm" flip={false} />
           ))}
         </div>
       )}
@@ -304,7 +309,7 @@ export function PickExposedFlock({ flocks, view, onPick, onClose }: { flocks: Fl
     <Modal title="¿Qué Delatar quieres quitar?" onClose={onClose}>
       <div className="flex flex-wrap gap-3">
         {flocks.map((f) => (
-          <FlockView key={f.type} flock={f} config={view.config} highlight onClick={() => onPick(f.type)} />
+          <FlockView key={f.type} flock={f} config={view.config} highlight flip={false} onClick={() => onPick(f.type)} />
         ))}
       </div>
     </Modal>

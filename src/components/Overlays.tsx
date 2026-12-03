@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ACTION_INFO, ATTACK_EFFECT_TEXT, ATTACK_ICON, DOUBLE_RAID_NAME, attackConfig, cardLabel, sheepName } from '@/engine/config';
 import type { ActionTarget } from '@/engine/types';
 import type { GameView } from '@/engine/view';
+import { Confetti } from './Effects';
 import { Btn } from './Modal';
 import { playSound } from './sound';
 
@@ -47,8 +48,9 @@ export function WinnerOverlay({ view, onExit }: { view: GameView; onExit?: () =>
   if (!winner) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <Confetti />
       <div className="animate-pop rounded-3xl bg-amber-50 p-8 text-center shadow-2xl">
-        <div className="text-6xl">🏆🐑</div>
+        <div className="animate-wobble inline-block text-6xl">🏆🐑</div>
         <h2 className="mt-2 text-3xl font-black">{winner.id === view.you ? '¡Has ganado!' : `¡Gana ${winner.name}!`}</h2>
         <p className="mt-1 text-stone-600">Con {winner.flocks.length} rebaño(s) en la mesa.</p>
         {onExit && (

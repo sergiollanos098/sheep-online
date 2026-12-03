@@ -1,7 +1,9 @@
 'use client';
 // Cartas dibujadas con SVG/CSS propios: color por tipo de oveja, icono por Acción y borde rojo para depredadores.
+import { useLayoutEffect, useRef } from 'react';
 import { ACTION_INFO, ATTACK_EFFECT_TEXT, ATTACK_ICON, GOLDEN_NAME, attackConfig, sheepName } from '@/engine/config';
 import type { ActionType, Card, GameConfig } from '@/engine/types';
+import { recordCard, registerCard, trackScroll } from './motion';
 
 type Size = 'xs' | 'sm' | 'md';
 
@@ -136,15 +138,55 @@ export interface CardProps {
   title?: string;
   onClick?: () => void;
   className?: string;
+  /** false para copias que no deben animarse (diálogos, carta arrastrada). */
+  flip?: boolean;
+  /** Atributo data-drop si la carta es un objetivo donde soltar. */
+  drop?: string;
+  /** Inicio de un arrastre (solo cartas de tu mano). */
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  /** Se está arrastrando: queda un hueco translúcido en su sitio. */
+  ghosted?: boolean;
 }
 
-export function CardView({ card, config, size = 'md', selected, highlight, disabled, title, onClick, className = '' }: CardProps) {
-  const base = `${SIZES[size]} relative shrink-0 select-none overflow-hidden shadow-md transition-transform duration-150 flex flex-col`;
+/** Registra la carta en el motor de animaciones para que vuele al cambiar de zona. */
+function useCardMotion(id: string, enabled: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!enabled || !ref.current) return;
+    trackScroll();
+    return registerCard(id, ref.current);
+  }, [id, enabled]);
+  // Guarda la posición tras cada render: es el punto de partida si la carta se va a otra zona.
+  useLayoutEffect(() => {
+    if (enabled && ref.current) recordCard(id, ref.current);
+  });
+  return ref;
+}
+
+export function CardView({
+  card,
+  config,
+  size = 'md',
+  selected,
+  highlight,
+  disabled,
+  title,
+  onClick,
+  className = '',
+  flip = true,
+  drop,
+  onPointerDown,
+  ghosted,
+}: CardProps) {
+  const ref = useCardMotion(card.id, flip);
+  const base = `${SIZES[size]} relative shrink-0 select-none overflow-hidden shadow-md transition-[transform,opacity,box-shadow] duration-150 flex flex-col`;
   const state = [
-    selected ? '-translate-y-3 ring-4 ring-sky-400' : '',
+    selected ? 'animate-bob ring-4 ring-sky-400' : '',
     highlight && !selected ? 'ring-4 ring-lime-300 shadow-lime-200 shadow-lg' : '',
     disabled ? 'opacity-50 grayscale-[40%]' : '',
-    onClick && !disabled ? 'cursor-pointer hover:-translate-y-1' : onClick ? 'cursor-not-allowed' : '',
+    ghosted ? 'opacity-25 scale-95' : '',
+    onClick && !disabled ? 'cursor-pointer hover:-translate-y-1 hover:-rotate-1' : onClick ? 'cursor-not-allowed' : '',
+    onPointerDown ? 'touch-pan-x' : '',
   ].join(' ');
   const showText = size !== 'xs';
 
@@ -187,6 +229,10 @@ export function CardView({ card, config, size = 'md', selected, highlight, disab
 
   return (
     <div
+      ref={ref}
+      data-card-id={flip ? card.id : undefined}
+      data-drop={drop}
+      onPointerDown={onPointerDown}
       role={onClick ? 'button' : undefined}
       aria-disabled={disabled || undefined}
       aria-pressed={onClick ? !!selected : undefined}

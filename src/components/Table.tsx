@@ -1,15 +1,20 @@
 'use client';
 // Mesa de juego: rivales arriba, Campo/mazo/descarte al centro, tus rebaños y tu mano abajo, registro a la derecha.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ACTION_INFO } from '@/engine/config';
+// Incluye arrastrar y soltar (cartas de la mano sobre el Campo, rivales, rebaños o el centro),
+// vuelos de cartas entre zonas y efectos especiales derivados de cada cambio de la vista.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ACTION_INFO, ATTACK_ICON } from '@/engine/config';
 import { cardHint } from '@/engine/hints';
 import type { ActionTarget, ActionType, Card, Intent } from '@/engine/types';
 import type { GameView, PlayerView } from '@/engine/view';
 import { CardBack, CardView } from './Card';
 import { ChoiceDialog, DiscardViewer, PickExposedFlock, TargetDialog, choiceTitle } from './Dialogs';
+import { dropIntent, parseDrop, type DropResult } from './dnd';
+import { EffectsLayer, emitFx } from './Effects';
 import { FlockList } from './Flocks';
 import { LogPanel } from './LogPanel';
 import { Btn } from './Modal';
+import { flushMotion, flyBack, rectOf, reducedMotion, setForcedOrigin, clearForcedOrigin, type MotionHints, type Rect } from './motion';
 import { AttackOverlay, WinnerOverlay, describePending } from './Overlays';
 import { playSound, setSoundEnabled, soundEnabled } from './sound';
 import { useNow } from './useNow';
@@ -26,10 +31,28 @@ export interface TableProps {
 }
 
 type Dialog =
-  | { kind: 'target'; type: ActionType | 'doubleYank'; cardIds: string[] }
+  | { kind: 'target'; type: ActionType | 'doubleYank'; cardIds: string[]; presetPlayer?: string }
   | { kind: 'discard' }
   | { kind: 'payExpose'; cardIds: [string, string] }
   | null;
+
+interface DragState {
+  card: Card;
+  src: HTMLElement;
+  startX: number;
+  startY: number;
+  offX: number;
+  offY: number;
+  origin: Rect;
+  started: boolean;
+  pointerType: string;
+  lastX: number;
+  tilt: number;
+  over: Element | null;
+  result: DropResult | null;
+}
+
+const center = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
 export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, topBar }: TableProps) {
   const [selected, setSelected] = useState<string[]>([]);
@@ -38,12 +61,23 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sound, setSound] = useState(true);
+  const [shake, setShake] = useState(false);
+  const [dragging, setDragging] = useState<{ card: Card; origin: Rect } | null>(null);
+  const dragCard = dragging?.card ?? null;
   const now = useNow(clockOffset);
 
   const me = view.players.find((p) => p.id === view.you);
   const myTurn = view.phase === 'turn' && view.currentId === view.you;
   const handIds = view.hand.map((c) => c.id).join(',');
   const selCards = useMemo(() => selected.map((id) => view.hand.find((c) => c.id === id)).filter(Boolean) as Card[], [selected, view.hand]);
+
+  // Referencias a lo último, para los manejadores del arrastre (que viven fuera del render).
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const selRef = useRef(selCards);
+  selRef.current = selCards;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
 
   useEffect(() => setSound(soundEnabled()), []);
 
@@ -59,13 +93,21 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
     }
   }, [myTurn]);
 
-  // Aviso sonoro al empezar tu turno.
-  const lastTurn = useRef<string | null>(null);
-  useEffect(() => {
-    const key = `${view.turn}:${view.currentId}`;
-    if (myTurn && lastTurn.current !== key) playSound('turn');
-    lastTurn.current = key;
-  }, [myTurn, view.turn, view.currentId]);
+  // ───────── animaciones y efectos derivados de cada cambio de la vista ─────────
+  const prevView = useRef<GameView | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevView.current;
+    const changed = prev !== null && prev !== view;
+    flushMotion(changed ? computeHints(prev!, view) : null);
+    if (changed) {
+      const fx = diffEffects(prev!, view);
+      if (fx.shake) {
+        setShake(true);
+        setTimeout(() => setShake(false), 650);
+      }
+    }
+    if (view !== prev) prevView.current = view;
+  });
 
   // Plazos: al llegar a cero se pide la vista para forzar la resolución.
   const deadline = view.pending?.deadline ?? view.choice?.deadline ?? null;
@@ -77,21 +119,32 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
     }
   }, [now, deadline, onDeadline]);
 
-  async function send(intent: Intent) {
-    if (busy) return;
-    setBusy(true);
-    const err = await onIntent(intent);
-    setBusy(false);
-    if (err) {
-      setError(err);
-      setTimeout(() => setError((e) => (e === err ? null : e)), 4000);
-    } else {
-      playSound('action');
+  const showError = useCallback((err: string) => {
+    setError(err);
+    playSound('error');
+    setTimeout(() => setError((e) => (e === err ? null : e)), 4000);
+  }, []);
+
+  const send = useCallback(
+    async (intent: Intent): Promise<boolean> => {
+      if (busyRef.current) return false;
+      setBusy(true);
+      busyRef.current = true;
+      const err = await onIntent(intent);
+      setBusy(false);
+      busyRef.current = false;
+      if (err) {
+        showError(err);
+        return false;
+      }
+      playSound(intent.type === 'fieldTrade' || intent.type === 'buy' ? 'swap' : 'action');
       setSelected([]);
       setFieldMode(null);
       setDialog(null);
-    }
-  }
+      return true;
+    },
+    [onIntent, showError],
+  );
 
   function toggle(card: Card) {
     setFieldMode(null);
@@ -99,6 +152,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
   }
 
   function onHandClick(card: Card) {
+    if (suppressClick.current) return;
     if (view.phase === 'response') {
       if (card.kind === 'action' && card.subtype === 'cancel') send({ type: 'niceTry', cardId: card.id });
       return;
@@ -125,7 +179,229 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
     else send({ type: 'playAction', cardId: dialog.cardIds[0], target });
   }
 
-  // ── botones contextuales según la selección ──
+  // ───────── arrastrar y soltar ─────────
+  const drag = useRef<DragState | null>(null);
+  const floatRef = useRef<HTMLDivElement>(null);
+  const labelRef = useRef<HTMLDivElement>(null);
+  const suppressClick = useRef(false);
+  const parked = useRef<string | null>(null); // carta soltada esperando respuesta del servidor
+
+  const canDrag = (card: Card) => {
+    const v = viewRef.current;
+    if (busyRef.current || v.phase === 'finished') return false;
+    if (v.phase === 'response') return card.kind === 'action' && card.subtype === 'cancel' && !!v.pending?.eligible.includes(v.you ?? '');
+    return v.phase === 'turn' && v.currentId === v.you;
+  };
+
+  function setOver(d: DragState, el: Element | null, x: number, y: number) {
+    if (el !== d.over) {
+      d.over?.classList.remove('drop-ok', 'drop-bad');
+      d.over = el;
+      d.result = null;
+      if (el) {
+        const t = parseDrop(el.getAttribute('data-drop'));
+        d.result = t ? dropIntent(viewRef.current, d.card, selRef.current, t) : null;
+        if (d.result) el.classList.add(d.result.ok ? 'drop-ok' : 'drop-bad');
+      }
+    }
+    const label = labelRef.current;
+    if (label) {
+      if (d.result) {
+        label.textContent = d.result.ok ? `✔ ${d.result.label}` : `✖ ${d.result.reason}`;
+        label.className = `pointer-events-none fixed z-[80] max-w-xs rounded-full px-3 py-1 text-xs font-bold shadow-lg ${d.result.ok ? 'bg-lime-500 text-white' : 'bg-red-600 text-white'}`;
+        label.style.left = `${x + 18}px`;
+        label.style.top = `${y + 14}px`;
+        label.style.display = 'block';
+      } else label.style.display = 'none';
+    }
+  }
+
+  function placeFloat(d: DragState, x: number, y: number) {
+    const f = floatRef.current;
+    if (!f) return;
+    const vx = x - d.lastX;
+    d.lastX = x;
+    d.tilt = Math.max(-18, Math.min(18, d.tilt * 0.8 + vx * 0.9));
+    f.style.transform = `translate(${x - d.offX}px, ${y - d.offY}px) rotate(${d.tilt}deg) scale(1.08)`;
+  }
+
+  function endDragUi(d: DragState) {
+    d.over?.classList.remove('drop-ok', 'drop-bad');
+    document.body.classList.remove('rd-dragging');
+    if (labelRef.current) labelRef.current.style.display = 'none';
+  }
+
+  /** Devuelve la carta flotante a su sitio en la mano y la quita. */
+  function springBack(d: DragState) {
+    const f = floatRef.current;
+    if (!f || reducedMotion()) {
+      setDragging(null);
+      return;
+    }
+    const r = rectOf(f);
+    const a = f.animate(
+      [
+        { transform: `translate(${r.x}px, ${r.y}px) rotate(${d.tilt}deg) scale(1.08)` },
+        { transform: `translate(${d.origin.x}px, ${d.origin.y}px) rotate(0deg) scale(1)` },
+      ],
+      { duration: 380, easing: 'cubic-bezier(.3,1.4,.5,1)', fill: 'forwards' },
+    );
+    a.onfinish = () => setDragging(null);
+  }
+
+  /** Lleva la carta flotante encima del objetivo y la deja ahí "aparcada" hasta que responda el servidor. */
+  function parkOn(target: Element, d: DragState): Rect {
+    const f = floatRef.current;
+    const t = rectOf(target);
+    const w = d.origin.w;
+    const h = d.origin.h;
+    const c = center(t);
+    const dest = { x: c.x - w / 2, y: c.y - h / 2, w, h };
+    // Si se soltó antes de que la carta flotante llegara a pintarse, no hay nada que animar.
+    if (!f) return dest;
+    const fr = rectOf(f);
+    if (!reducedMotion())
+      f.animate(
+        [
+          { transform: `translate(${fr.x}px, ${fr.y}px) rotate(${d.tilt}deg) scale(1.08)` },
+          { transform: `translate(${dest.x}px, ${dest.y - 10}px) rotate(0deg) scale(0.92)`, offset: 0.7 },
+          { transform: `translate(${dest.x}px, ${dest.y}px) rotate(0deg) scale(1)` },
+        ],
+        { duration: 260, easing: 'ease-out', fill: 'forwards' },
+      );
+    return dest;
+  }
+
+  const onPointerDownCard = (card: Card) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !canDrag(card) || drag.current) return;
+    // Con ratón, evita que arrastrar seleccione texto; en táctil se deja para poder desplazar la mano.
+    if (e.pointerType === 'mouse') e.preventDefault();
+    const src = e.currentTarget;
+    const r = rectOf(src);
+    drag.current = {
+      card,
+      src,
+      startX: e.clientX,
+      startY: e.clientY,
+      offX: e.clientX - r.x,
+      offY: e.clientY - r.y,
+      origin: r,
+      started: false,
+      pointerType: e.pointerType,
+      lastX: e.clientX,
+      tilt: 0,
+      over: null,
+      result: null,
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+  };
+
+  function removeListeners() {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
+    window.removeEventListener('keydown', onKey);
+  }
+
+  function onMove(e: PointerEvent) {
+    const d = drag.current;
+    if (!d) return;
+    if (!d.started) {
+      const dx = e.clientX - d.startX;
+      const dy = e.clientY - d.startY;
+      if (Math.hypot(dx, dy) < 8) return;
+      // En táctil, un gesto horizontal es para desplazar la mano, no para arrastrar.
+      if (d.pointerType === 'touch' && Math.abs(dy) < Math.abs(dx)) {
+        drag.current = null;
+        removeListeners();
+        return;
+      }
+      d.started = true;
+      document.body.classList.add('rd-dragging');
+      playSound('pickup');
+      setDragging({ card: d.card, origin: d.origin });
+    }
+    e.preventDefault();
+    placeFloat(d, e.clientX, e.clientY);
+    const under = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drop]') ?? null;
+    setOver(d, under, e.clientX, e.clientY);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') onCancel();
+  }
+
+  function onCancel() {
+    const d = drag.current;
+    drag.current = null;
+    removeListeners();
+    if (d?.started) {
+      endDragUi(d);
+      springBack(d);
+    }
+  }
+
+  async function onUp() {
+    const d = drag.current;
+    drag.current = null;
+    removeListeners();
+    if (!d || !d.started) return;
+    // Evita que el "click" que sigue al soltar seleccione o active algo.
+    suppressClick.current = true;
+    setTimeout(() => (suppressClick.current = false), 0);
+    const target = d.over;
+    const result = d.result;
+    endDragUi(d);
+
+    if (!target || !result) {
+      springBack(d);
+      return;
+    }
+    if (!result.ok) {
+      showError(result.reason);
+      springBack(d);
+      return;
+    }
+    if ('dialog' in result) {
+      springBack(d);
+      setDialog({ kind: 'target', ...result.dialog });
+      return;
+    }
+    const intent = result.intent;
+    const parkedRect = parkOn(target, d);
+    // Las cartas que salen de la mano volarán desde donde se soltaron.
+    const movedIds = intent.type === 'buy' ? intent.payCardIds : intent.type === 'doubleYank' ? intent.cardIds : [d.card.id];
+    movedIds.forEach((id) => setForcedOrigin(id, parkedRect));
+    parked.current = d.card.id;
+    if (intent.type === 'fieldTrade' || intent.type === 'buy') {
+      // La carta del Campo "salta" hacia la mano mientras la tuya ocupa su sitio.
+      target.animate?.([{ transform: 'scale(1)' }, { transform: 'scale(1.12) rotate(4deg)' }, { transform: 'scale(1)' }], { duration: 260 });
+    }
+    const ok = await send(intent);
+    if (!ok) {
+      movedIds.forEach((id) => clearForcedOrigin(id));
+      parked.current = null;
+      springBack(d);
+    } else if (parked.current === d.card.id) {
+      parked.current = null;
+      setDragging(null);
+    }
+  }
+
+  // Si la vista ya refleja la jugada, retira la carta aparcada (su vuelo ya empezó desde ahí).
+  useLayoutEffect(() => {
+    if (parked.current && !view.hand.some((c) => c.id === parked.current)) {
+      parked.current = null;
+      setDragging(null);
+    }
+  }, [view]);
+
+  useEffect(() => () => removeListeners(), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ───────── botones contextuales según la selección ─────────
   const actions: { label: string; onClick: () => void; title?: string; variant?: 'primary' | 'secondary' }[] = [];
   if (myTurn && me) {
     const one = selCards.length === 1 ? selCards[0] : null;
@@ -137,9 +413,9 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
     if (selCards.length === 2 && selCards.every((c) => c.kind === 'action' && c.subtype === 'raid'))
       actions.push({ label: '🪝🪝 Doble Arrastre', onClick: () => setDialog({ kind: 'target', type: 'doubleYank', cardIds: selected }) });
     if (one && !me.fieldTradeUsed)
-      actions.push({ label: '⇄ Intercambiar con el Campo', variant: 'secondary', onClick: () => setFieldMode('trade'), title: 'Luego pulsa una carta del Campo' });
+      actions.push({ label: '⇄ Intercambiar con el Campo', variant: 'secondary', onClick: () => setFieldMode('trade'), title: 'Luego pulsa una carta del Campo (o arrastra tu carta encima)' });
     if (selCards.length === 2 && selCards[0].kind === selCards[1].kind && selCards[0].subtype === selCards[1].subtype)
-      actions.push({ label: '🛒 Comprar del Campo', variant: 'secondary', onClick: () => setFieldMode('buy'), title: 'Paga estas 2 y luego pulsa una carta del Campo' });
+      actions.push({ label: '🛒 Comprar del Campo', variant: 'secondary', onClick: () => setFieldMode('buy'), title: 'Paga estas 2 y luego pulsa una carta del Campo (o arrastra una encima)' });
     const exposed = me.flocks.filter((f) => f.exposedBy);
     if (selCards.length === 2 && exposed.length)
       actions.push({
@@ -170,7 +446,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
 
   return (
     <div className="grid min-h-screen gap-3 p-3 lg:h-screen lg:grid-cols-[1fr_300px]">
-      <main className="flex min-h-0 flex-col gap-3 lg:overflow-y-auto lg:pr-1">
+      <main className={`flex min-h-0 flex-col gap-3 lg:overflow-y-auto lg:pr-1 ${shake ? 'animate-table-shake' : ''}`}>
         {/* barra superior */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-white">
           <div className="flex items-center gap-3">
@@ -205,40 +481,59 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
         </section>
 
         {/* centro: estado, Campo, mazo y descarte */}
-        <section className="flex shrink-0 flex-col items-center justify-center gap-3 rounded-3xl border-4 border-dashed border-white/25 bg-black/10 p-3">
+        <section
+          data-drop="play"
+          className="flex shrink-0 flex-col items-center justify-center gap-3 rounded-3xl border-4 border-dashed border-white/25 bg-black/10 p-3"
+        >
           <StatusBanner view={view} iCanRespond={iCanRespond} current={current} />
           {pending && (
-            <div className={`w-full max-w-2xl rounded-2xl p-3 shadow-lg ${iCanRespond ? 'bg-amber-100 ring-4 ring-amber-400' : 'bg-white/90'}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-bold">{describePending(view)}</div>
-                {showCountdown && <div className="rounded-full bg-stone-800 px-2 py-0.5 text-xs font-bold text-white">⏱ {remaining}s</div>}
-              </div>
-              {pending.niceTries.length > 0 && (
-                <div className="mt-1 text-xs">
-                  Cancelaciones en la pila:{' '}
-                  {pending.niceTryBy.map((id, i) => (
-                    <span key={i} className="mr-1 rounded bg-stone-200 px-1">
-                      ✋ {view.players.find((p) => p.id === id)?.name}
-                    </span>
+            <div
+              data-zone="pending"
+              data-drop="pending"
+              className={`w-full max-w-2xl rounded-2xl p-3 shadow-lg ${iCanRespond ? 'bg-amber-100 ring-4 ring-amber-400' : 'bg-white/90'}`}
+            >
+              <div className="flex flex-wrap items-start gap-3">
+                <div className="flex shrink-0 -space-x-8">
+                  {[...pending.cards, ...pending.niceTries].map((c, i) => (
+                    <div key={c.id} style={{ transform: `rotate(${i % 2 ? 8 : -6}deg)` }}>
+                      <CardView card={c} config={view.config} size="sm" />
+                    </div>
                   ))}
-                  → {pending.niceTries.length % 2 === 1 ? 'ahora mismo queda CANCELADA' : 'ahora mismo SIGUE adelante'}
                 </div>
-              )}
-              {iCanRespond && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <Btn variant="danger" disabled={!myCancel || busy} onClick={() => myCancel && send({ type: 'niceTry', cardId: myCancel.id })} title={myCancel ? '' : 'No tienes cartas de ¡Ni hablar!'}>
-                    ✋ ¡Ni hablar!
-                  </Btn>
-                  <Btn variant="secondary" disabled={busy} onClick={() => send({ type: 'passResponse' })}>
-                    Pasar
-                  </Btn>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-bold">{describePending(view)}</div>
+                    {showCountdown && <div className="rounded-full bg-stone-800 px-2 py-0.5 text-xs font-bold text-white">⏱ {remaining}s</div>}
+                  </div>
+                  {pending.niceTries.length > 0 && (
+                    <div className="mt-1 text-xs">
+                      Cancelaciones en la pila:{' '}
+                      {pending.niceTryBy.map((id, i) => (
+                        <span key={i} className="mr-1 rounded bg-stone-200 px-1">
+                          ✋ {view.players.find((p) => p.id === id)?.name}
+                        </span>
+                      ))}
+                      → {pending.niceTries.length % 2 === 1 ? 'ahora mismo queda CANCELADA' : 'ahora mismo SIGUE adelante'}
+                    </div>
+                  )}
+                  {iCanRespond && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Btn variant="danger" disabled={!myCancel || busy} onClick={() => myCancel && send({ type: 'niceTry', cardId: myCancel.id })} title={myCancel ? '' : 'No tienes cartas de ¡Ni hablar!'}>
+                        ✋ ¡Ni hablar!
+                      </Btn>
+                      <Btn variant="secondary" disabled={busy} onClick={() => send({ type: 'passResponse' })}>
+                        Pasar
+                      </Btn>
+                      {myCancel && <span className="text-xs text-stone-600">…o arrastra tu ✋ hasta aquí</span>}
+                    </div>
+                  )}
+                  {!iCanRespond && pending.eligible.length > 0 && (
+                    <div className="mt-1 text-xs text-stone-600">
+                      Esperando a: {pending.eligible.map((id) => view.players.find((p) => p.id === id)?.name).join(', ')}
+                    </div>
+                  )}
                 </div>
-              )}
-              {!iCanRespond && pending.eligible.length > 0 && (
-                <div className="mt-1 text-xs text-stone-600">
-                  Esperando a: {pending.eligible.map((id) => view.players.find((p) => p.id === id)?.name).join(', ')}
-                </div>
-              )}
+              </div>
             </div>
           )}
           {view.choice && !view.choice.mustAnswer && (
@@ -249,22 +544,32 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
           )}
 
           <div className="flex flex-wrap items-end justify-center gap-6">
-            <div className="flex flex-col items-center gap-1">
-              <CardBack size="md" />
+            <div className="flex flex-col items-center gap-1" data-zone="deck">
+              <div className="relative">
+                {view.deckCount > 1 && <CardBack size="md" className="absolute left-1 top-1 opacity-70" />}
+                <CardBack size="md" className="relative" />
+              </div>
               <span className="text-xs font-bold text-white">Mazo: {view.deckCount}</span>
             </div>
             <div className="flex flex-col items-center gap-1">
-              <div className={`flex gap-2 rounded-2xl p-2 ${fieldMode ? 'bg-sky-300/40 ring-4 ring-sky-300' : 'bg-white/10'}`}>
+              <div data-zone="field" className={`flex gap-2 rounded-2xl p-2 ${fieldMode ? 'bg-sky-300/40 ring-4 ring-sky-300' : 'bg-white/10'}`}>
                 {view.field.length === 0 && <div className="flex h-36 w-24 items-center justify-center text-xs text-white/70">vacío</div>}
                 {view.field.map((c) => (
-                  <CardView key={c.id} card={c} config={view.config} highlight={!!fieldMode} onClick={fieldMode ? () => onFieldClick(c) : undefined} />
+                  <CardView
+                    key={c.id}
+                    card={c}
+                    config={view.config}
+                    drop={`field|${c.id}`}
+                    highlight={!!fieldMode}
+                    onClick={fieldMode ? () => onFieldClick(c) : undefined}
+                  />
                 ))}
               </div>
               <span className="text-xs font-bold text-white">
-                Campo {fieldMode === 'trade' ? '— pulsa la carta que quieres a cambio' : fieldMode === 'buy' ? '— pulsa la carta que quieres comprar' : ''}
+                Campo {fieldMode === 'trade' ? '— pulsa la carta que quieres a cambio' : fieldMode === 'buy' ? '— pulsa la carta que quieres comprar' : myTurn ? '— arrastra una carta encima para cambiarla' : ''}
               </span>
             </div>
-            <div className="flex flex-col items-center gap-1">
+            <div className="flex flex-col items-center gap-1" data-zone="discard">
               <button onClick={() => setDialog({ kind: 'discard' })} title="Ver el descarte">
                 {view.discard.length ? (
                   <CardView card={view.discard[view.discard.length - 1]} config={view.config} />
@@ -279,7 +584,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
 
         {/* yo: rebaños, acciones y mano */}
         {me && (
-          <section className={`rounded-3xl p-3 shadow-lg ${myTurn ? 'bg-amber-100/95 ring-4 ring-lime-300' : 'bg-amber-50/90'}`}>
+          <section data-player={me.id} className={`rounded-3xl p-3 shadow-lg ${myTurn ? 'bg-amber-100/95 ring-4 ring-lime-300' : 'bg-amber-50/90'}`}>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-black">{me.name} (tú)</span>
@@ -291,8 +596,8 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
                 {me.flocks.some((f) => f.exposedBy) && <b className="text-red-600"> · tienes un rebaño delatado: no puedes ganar</b>}
               </span>
             </div>
-            <div className="mb-3 min-h-12 rounded-xl bg-green-800/80 p-2">
-              <FlockList flocks={me.flocks} config={view.config} empty="Aún no tienes rebaños: junta 3 ovejas iguales" />
+            <div data-zone="myflocks" className="mb-3 min-h-12 rounded-xl bg-green-800/80 p-2">
+              <FlockList flocks={me.flocks} config={view.config} ownerId={me.id} empty="Aún no tienes rebaños: junta 3 ovejas iguales" />
             </div>
 
             {myTurn && (
@@ -315,11 +620,11 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
             )}
             {myTurn && selected.length === 0 && (
               <p className="mb-1 text-xs text-stone-600">
-                Selecciona cartas: 1 Acción para jugarla · 1 carta para intercambiar · 2 iguales para comprar · 2 cualesquiera para quitar un Delatar · 5 ovejas distintas para un comodín.
+                Arrastra cartas: sobre el Campo para cambiarlas · Acciones sobre un rival, un rebaño o el centro. También puedes seleccionar: 2 iguales para comprar · 2 cualesquiera para quitar un Delatar · 5 ovejas distintas para un comodín.
               </p>
             )}
 
-            <div className="flex gap-2 overflow-x-auto pb-2 pt-4">
+            <div data-zone="hand" className="flex gap-2 overflow-x-auto pb-2 pt-4">
               {view.hand.length === 0 && <span className="text-sm italic text-stone-500">Sin cartas en la mano.</span>}
               {view.hand.map((c) => {
                 const h = cardHint(view, c);
@@ -332,8 +637,10 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
                     selected={selected.includes(c.id)}
                     highlight={h.playable}
                     disabled={!h.usable}
-                    title={`${h.reason}`}
+                    ghosted={dragCard?.id === c.id}
+                    title={`${h.reason}${clickable ? ' · Arrástrala o púlsala' : ''}`}
                     onClick={clickable ? () => onHandClick(c) : undefined}
+                    onPointerDown={clickable ? onPointerDownCard(c) : undefined}
                   />
                 );
               })}
@@ -344,12 +651,26 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
 
       <LogPanel log={view.log} />
 
+      {/* carta que se arrastra y su etiqueta */}
+      {dragCard && (
+        <div
+          ref={floatRef}
+          className="pointer-events-none fixed left-0 top-0 z-[75] drop-shadow-2xl"
+          style={{ transform: `translate(${dragging!.origin.x}px, ${dragging!.origin.y}px)` }}
+        >
+          <CardView card={dragCard} config={view.config} flip={false} />
+        </div>
+      )}
+      <div ref={labelRef} style={{ display: 'none' }} />
+
       {error && (
-        <div role="alert" className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-red-700 px-4 py-2 font-bold text-white shadow-xl">
+        <div role="alert" className="animate-pop fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-red-700 px-4 py-2 font-bold text-white shadow-xl">
           {error}
         </div>
       )}
-      {dialog?.kind === 'target' && <TargetDialog view={view} type={dialog.type} onPick={onTarget} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'target' && (
+        <TargetDialog view={view} type={dialog.type} presetPlayer={dialog.presetPlayer} onPick={onTarget} onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === 'discard' && <DiscardViewer view={view} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'payExpose' && me && (
         <PickExposedFlock
@@ -361,9 +682,147 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
       )}
       {view.choice?.mustAnswer && <ChoiceDialog key={`${view.choice.kind}-${view.choice.deadline}`} view={view} onAnswer={(answer) => send({ type: 'answerChoice', answer })} />}
       <AttackOverlay view={view} />
+      <EffectsLayer />
       {view.phase === 'finished' && <WinnerOverlay view={view} onExit={onExit} />}
     </div>
   );
+}
+
+// ───────── pistas de movimiento y efectos a partir del cambio de vista ─────────
+
+function zoneRect(selector: string): Rect | null {
+  const el = document.querySelector(selector);
+  return el ? rectOf(el) : null;
+}
+
+function computeHints(prev: GameView, cur: GameView): MotionHints {
+  const prevCount = new Map(prev.players.map((p) => [p.id, p.handCount]));
+  const rivals = cur.players.filter((p) => p.id !== cur.you);
+  const lost = rivals.filter((p) => (prevCount.get(p.id) ?? p.handCount) > p.handCount);
+  const gained = rivals.filter((p) => p.handCount > (prevCount.get(p.id) ?? p.handCount));
+  const deck = zoneRect('[data-zone="deck"]');
+  const panel = (id: string) => zoneRect(`[data-player="${id}"]`);
+  const fromRival = lost[0] ? panel(lost[0].id) : cur.pending && cur.pending.by !== cur.you ? panel(cur.pending.by) : null;
+  const drew = cur.deckCount < prev.deckCount || (cur.deckCount > prev.deckCount && cur.discard.length < prev.discard.length);
+  const discardGrew = cur.discard.length > prev.discard.length;
+  const attacked = !!cur.lastAttack && cur.lastAttack.seq !== prev.lastAttack?.seq && cur.lastAttack.destroyed > 0;
+
+  // Dorsos de carta que vuelan del mazo a los rivales que roban.
+  if (drew && deck) {
+    let k = 0;
+    for (const p of gained) {
+      const to = panel(p.id);
+      const n = Math.min(3, p.handCount - (prevCount.get(p.id) ?? 0));
+      for (let i = 0; to && i < n; i++) flyBack(deck, to, (k++) * 110);
+    }
+  }
+
+  return {
+    originFor: (zone) => {
+      if (zone === 'field') return deck;
+      if (zone === 'hand') return fromRival ?? (drew ? deck : null);
+      if (zone === 'pending' || zone === 'discard') return fromRival;
+      return null;
+    },
+    targetFor: () => {
+      if (attacked) return { rect: null, style: 'chomp' };
+      if (gained[0]) return { rect: panel(gained[0].id), style: 'normal' };
+      if (discardGrew) return { rect: zoneRect('[data-zone="discard"]'), style: 'normal' };
+      return { rect: null, style: 'normal' };
+    },
+  };
+}
+
+function newLogLines(prev: GameView, cur: GameView): string[] {
+  if (cur.log.length === 0) return [];
+  const lastPrev = prev.log[prev.log.length - 1];
+  if (lastPrev === undefined) return cur.log;
+  for (let i = cur.log.length - 1; i >= 0; i--) if (cur.log[i] === lastPrev && i >= prev.log.length - 1 - 5) return cur.log.slice(i + 1);
+  return cur.log.slice(Math.max(0, cur.log.length - 5));
+}
+
+/** Lanza efectos especiales según lo que cambió. Devuelve si hay que sacudir la mesa. */
+function diffEffects(prev: GameView, cur: GameView): { shake: boolean } {
+  const out = { shake: false };
+  const flockRect = (pid: string, type: string) => zoneRect(`[data-flock="flock|${pid}|${type}"]`);
+  const pendingRect = zoneRect('[data-zone="pending"]');
+  const handRect = zoneRect('[data-zone="hand"]');
+  const tableCenter = zoneRect('[data-drop="play"]');
+
+  // Depredador: corre por la pantalla y sacude la mesa.
+  if (cur.lastAttack && cur.lastAttack.seq !== prev.lastAttack?.seq && tableCenter) {
+    const c = center(tableCenter);
+    emitFx({ kind: 'predator', x: c.x, y: c.y, icon: ATTACK_ICON[cur.lastAttack.attackId] });
+    out.shake = true;
+  }
+
+  // Rebaños nuevos, robados o delatados.
+  const prevFlocks = new Map(prev.players.map((p) => [p.id, p.flocks]));
+  const lostTypes = new Set<string>();
+  for (const p of prev.players) {
+    const now = cur.players.find((x) => x.id === p.id);
+    for (const f of p.flocks) if (!now?.flocks.some((g) => g.type === f.type)) lostTypes.add(f.type);
+  }
+  for (const p of cur.players) {
+    const before = prevFlocks.get(p.id) ?? [];
+    for (const f of p.flocks) {
+      const old = before.find((g) => g.type === f.type);
+      const r = flockRect(p.id, f.type);
+      if (!r) continue;
+      const c = center(r);
+      if (!old) {
+        if (lostTypes.has(f.type)) emitFx({ kind: 'float', x: c.x, y: c.y - 20, icon: '🪝', text: p.id === cur.you ? '¡Es tuyo!' : '¡Arrastrado!', tone: p.id === cur.you ? 'good' : 'bad' });
+        else {
+          emitFx({ kind: 'burst', x: c.x, y: c.y, text: p.id === cur.you ? '¡Tu rebaño!' : '¡Rebaño!' });
+          playSound('flock');
+        }
+      } else if (!old.exposedBy && f.exposedBy) {
+        emitFx({ kind: 'spotlight', x: c.x, y: c.y });
+        playSound('whoosh');
+      } else if (old.exposedBy && !f.exposedBy) {
+        emitFx({ kind: 'float', x: c.x, y: c.y - 20, icon: '🧹', text: '¡Limpio!', tone: 'good' });
+      }
+    }
+  }
+
+  // Cancelaciones: sello que golpea la Acción.
+  let stamped = false;
+  if (cur.pending && pendingRect) {
+    const before = prev.pending && prev.pending.by === cur.pending.by && prev.pending.cards[0]?.id === cur.pending.cards[0]?.id ? prev.pending.niceTries.length : 0;
+    if (!prev.pending || prev.pending.cards[0]?.id !== cur.pending.cards[0]?.id) playSound('whoosh');
+    if (cur.pending.niceTries.length > before) {
+      const c = center(pendingRect);
+      emitFx({ kind: 'stamp', x: c.x, y: c.y, text: cur.pending.niceTries.length % 2 ? '¡Ni hablar!' : '¡Pues sí!' });
+      stamped = true;
+      playSound('stamp');
+      document.querySelector('[data-zone="pending"]')?.animate(
+        [{ transform: 'scale(1)' }, { transform: 'scale(0.96) rotate(-0.6deg)' }, { transform: 'scale(1.02)' }, { transform: 'scale(1)' }],
+        { duration: 350, delay: 380 },
+      );
+    }
+  }
+
+  // Avisos privados y resultados, como textos flotantes.
+  const lines = newLogLines(prev, cur);
+  const c = tableCenter ? center(tableCenter) : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  // Si la Acción se resolvió en el mismo instante (p. ej., partida local), el sello sale en el centro.
+  if (!stamped && lines.some((l) => l.includes('responde con'))) {
+    emitFx({ kind: 'stamp', x: c.x, y: c.y, text: '¡Ni hablar!' });
+    playSound('stamp');
+  }
+  for (const line of lines) {
+    if (line.includes('queda cancelada')) emitFx({ kind: 'float', x: c.x, y: c.y, icon: '❌', text: 'Cancelada', tone: 'bad' });
+    else if (handRect && line.startsWith('Te birlaron')) emitFx({ kind: 'float', x: center(handRect).x, y: handRect.y, icon: '🫳', text: line.replace(/\.$/, ''), tone: 'bad' });
+    else if (handRect && (line.startsWith('Te llevaste') || line.startsWith('Recibiste'))) emitFx({ kind: 'float', x: center(handRect).x, y: handRect.y, icon: '🎉', text: line.replace(/\.$/, ''), tone: 'good' });
+    else if (line.includes('no tiene') && line.includes('la petición se pierde')) emitFx({ kind: 'float', x: c.x, y: c.y, icon: '🤷', text: 'No la tenía', tone: 'info' });
+  }
+
+  // Empieza tu turno.
+  const myTurnNow = cur.phase === 'turn' && cur.currentId === cur.you;
+  const myTurnBefore = prev.currentId === cur.you && prev.turn === cur.turn;
+  if (myTurnNow && !myTurnBefore && cur.turn !== prev.turn) emitFx({ kind: 'banner', x: 0, y: window.innerHeight * 0.28, icon: '🐑', text: '¡Tu turno!' });
+
+  return out;
 }
 
 function StatusBanner({ view, iCanRespond, current }: { view: GameView; iCanRespond: boolean; current?: PlayerView }) {
@@ -373,16 +832,26 @@ function StatusBanner({ view, iCanRespond, current }: { view: GameView; iCanResp
   else if (iCanRespond) text = '¿Cancelas la Acción?';
   else if (view.currentId === view.you) text = 'Es tu turno';
   else text = `Turno de ${current?.name ?? '?'}`;
-  return <div className="rounded-full bg-black/40 px-4 py-1 text-sm font-bold text-white">{text}</div>;
+  return (
+    <div key={text} className="animate-pop rounded-full bg-black/40 px-4 py-1 text-sm font-bold text-white">
+      {text}
+    </div>
+  );
 }
 
 function RivalPanel({ p, view }: { p: PlayerView; view: GameView }) {
   const isCurrent = view.currentId === p.id && view.phase !== 'finished';
   const exposed = p.flocks.some((f) => f.exposedBy);
   return (
-    <div className={`min-w-[180px] flex-1 rounded-2xl p-2 text-white shadow ${isCurrent ? 'bg-lime-700/90 ring-4 ring-lime-300' : 'bg-black/30'}`}>
+    <div
+      data-player={p.id}
+      data-drop={`player|${p.id}`}
+      data-zone={`rival-${p.id}`}
+      className={`min-w-[180px] flex-1 rounded-2xl p-2 text-white shadow transition-colors ${isCurrent ? 'bg-lime-700/90 ring-4 ring-lime-300' : 'bg-black/30'}`}
+    >
       <div className="mb-1 flex items-center justify-between gap-2">
         <div className="truncate font-bold">
+          {isCurrent && <span className="mr-1 inline-block animate-bounce">▶</span>}
           {p.name} {p.isBot && <span className="text-xs">🤖</span>} {p.isHost && <span className="text-xs" title="Anfitrión">👑</span>}
         </div>
         <div className="text-xs">
@@ -392,12 +861,14 @@ function RivalPanel({ p, view }: { p: PlayerView; view: GameView }) {
       <div className="mb-1 flex items-center gap-1">
         <div className="flex -space-x-6">
           {Array.from({ length: Math.min(p.handCount, 8) }, (_, i) => (
-            <CardBack key={i} size="xs" />
+            <CardBack key={i} size="xs" className={i === Math.min(p.handCount, 8) - 1 ? 'animate-pop' : ''} />
           ))}
         </div>
-        <span className="ml-1 text-xs">{p.handCount} carta{p.handCount === 1 ? '' : 's'}</span>
+        <span className="ml-1 text-xs">
+          {p.handCount} carta{p.handCount === 1 ? '' : 's'}
+        </span>
       </div>
-      <FlockList flocks={p.flocks} config={view.config} size="xs" />
+      <FlockList flocks={p.flocks} config={view.config} size="xs" ownerId={p.id} />
     </div>
   );
 }

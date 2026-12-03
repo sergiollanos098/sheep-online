@@ -10,30 +10,38 @@ export function FlockView({
   size = 'sm',
   onClick,
   highlight,
+  flip = true,
+  drop,
 }: {
   flock: Flock;
   config: GameConfig;
   size?: 'xs' | 'sm';
   onClick?: () => void;
   highlight?: boolean;
+  /** false en diálogos: no animar estas copias. */
+  flip?: boolean;
+  /** data-drop: el rebaño acepta cartas soltadas encima. */
+  drop?: string;
 }) {
   const label = sheepName(config, flock.type);
   const shift = size === 'xs' ? 6 : 10;
   const w = size === 'xs' ? 36 : 64;
   return (
     <div
-      className={`relative shrink-0 ${onClick ? 'cursor-pointer' : ''} ${highlight ? 'rounded-lg ring-4 ring-lime-300' : ''}`}
+      data-drop={drop}
+      data-flock={drop}
+      className={`relative shrink-0 ${onClick ? 'cursor-pointer' : ''} ${highlight ? 'rounded-lg ring-4 ring-lime-300' : ''} ${flock.exposedBy ? 'animate-exposed' : ''}`}
       style={{ width: w + shift * (flock.cards.length - 1), height: size === 'xs' ? 48 : 96 }}
       onClick={onClick}
       title={`${label}${flock.exposedBy ? ' (delatado)' : ''}`}
     >
       {flock.cards.map((c, i) => (
         <div key={c.id} className="absolute top-0" style={{ left: i * shift }}>
-          <CardView card={c} config={config} size={size} />
+          <CardView card={c} config={config} size={size} flip={flip} />
         </div>
       ))}
       {flock.exposedBy && (
-        <div className="absolute -right-1 -top-2 z-10 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow animate-pop">
+        <div className="animate-wobble absolute -right-1 -top-2 z-10 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
           🔦 delatado
         </div>
       )}
@@ -49,17 +57,20 @@ export function FlockList({
   config,
   size = 'sm',
   empty = 'Sin rebaños',
+  ownerId,
 }: {
   flocks: Flock[];
   config: GameConfig;
   size?: 'xs' | 'sm';
   empty?: string;
+  /** Si se indica, cada rebaño es un objetivo de arrastre `flock|owner|tipo`. */
+  ownerId?: string;
 }) {
   if (!flocks.length) return <span className="text-xs italic text-white/70">{empty}</span>;
   return (
     <div className="flex flex-wrap gap-2">
       {flocks.map((f) => (
-        <FlockView key={f.type} flock={f} config={config} size={size} />
+        <FlockView key={f.type} flock={f} config={config} size={size} drop={ownerId ? `flock|${ownerId}|${f.type}` : undefined} />
       ))}
     </div>
   );
