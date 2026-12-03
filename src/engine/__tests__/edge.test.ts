@@ -217,27 +217,20 @@ describe('Efecto secundario sin cartas', () => {
 });
 
 describe('Victoria', () => {
-  it('gana con los rebaños requeridos (5 con 3 jugadores)', () => {
-    const s = blank();
-    P(s, 0).flocks = ['dino', 'ninja', 'chef', 'robot'].map((t) => flock(t));
-    P(s, 0).hand = [sheep('astro'), sheep('astro')];
-    s.deck = [sheep('astro')];
-    const r = ok(s, 'p0', { type: 'endTurn' });
-    expect(r.phase).toBe('finished');
-    expect(r.winner).toBe('p0');
-  });
-
-  it('con 4 jugadores bastan 4 rebaños; con 6, 3', () => {
-    const s4 = blank(4);
-    P(s4, 0).flocks = ['dino', 'ninja', 'chef'].map((t) => flock(t));
-    P(s4, 0).hand = [sheep('astro'), sheep('astro')];
-    s4.deck = [sheep('astro')];
-    expect(ok(s4, 'p0', { type: 'endTurn' }).winner).toBe('p0');
-    const s6 = blank(6);
-    P(s6, 0).flocks = ['dino', 'ninja'].map((t) => flock(t));
-    P(s6, 0).hand = [sheep('astro'), sheep('astro')];
-    s6.deck = [sheep('astro')];
-    expect(ok(s6, 'p0', { type: 'endTurn' }).winner).toBe('p0');
+  it('con 2 rebaños no se gana; al formar el 3.º, sí (de 2 a 6 jugadores)', () => {
+    for (const n of [2, 3, 4, 5, 6]) {
+      const s = blank(n);
+      P(s, 0).flocks = ['dino', 'ninja'].map((t) => flock(t));
+      P(s, 0).hand = [sheep('astro')];
+      s.deck = [sheep('astro'), sheep('chef')];
+      let r = ok(s, 'p0', { type: 'endTurn' });
+      expect(r.winner).toBeNull();
+      P(r, 0).hand.push(sheep('astro'));
+      r.current = 0;
+      r = ok(r, 'p0', { type: 'endTurn' });
+      expect(r.phase).toBe('finished');
+      expect(r.winner).toBe('p0');
+    }
   });
 
   it('un rebaño delatado impide ganar hasta pagar el Delatar', () => {

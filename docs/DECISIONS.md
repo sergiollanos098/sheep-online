@@ -52,3 +52,7 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
 5. **`version` del cliente** en `POST /intent` es informativa: el servidor siempre valida la intención contra el estado más reciente.
 6. **Modo sin Supabase (solo desarrollo).** Si faltan las variables de Supabase, las rutas de API usan un almacén en memoria y el cliente consulta `/view` cada segundo. En Vercel siempre hace falta Supabase.
 7. **Ventana de respuesta en modo local (hot seat):** sin plazo práctico y con `autoPassIfNoCancel`, para no pasar el dispositivo a quien no puede cancelar.
+
+## Reglas de la casa
+
+1. **Rebaños para ganar: 3 con cualquier número de jugadores** (la spec pedía 5 con 2–3 jugadores, 4 con 4 y 3 con 5–6). Cambiado a petición del usuario para partidas más rápidas. Para volver a la regla original, edita `flocksToWin` en `src/engine/deck.config.json`.
