@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { makeConfig } from '@/engine/config';
 import { botDecide, makeRand } from '@/engine/bot';
+import { applyChat, emptySocial, socialView, trackEnded, type Social } from '@/lib/social';
+import type { SocialProps } from '@/components/SidePanel';
 import { addPlayer, applyIntent, createLobby, eligibleResponders, startGame } from '@/engine/reducer';
 import type { GameState, Intent } from '@/engine/types';
 import { viewFor } from '@/engine/view';
@@ -42,6 +44,7 @@ export default function LocalPage() {
   const [state, setState] = useState<GameState | null>(null);
   const [viewer, setViewer] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(true);
+  const [social, setSocial] = useState<Social>(emptySocial);
   const rand = useMemo(() => makeRand(Date.now()), []);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -101,6 +104,25 @@ export default function LocalPage() {
     },
     [viewer],
   );
+
+  // Chat y DJ en local: misma lógica que en la sala online, sin servidor.
+  const socialProps = useMemo<SocialProps | undefined>(() => {
+    if (!state || !viewer) return undefined;
+    const me = state.players.find((p) => p.id === viewer);
+    return {
+      social: socialView(social, viewer),
+      me: viewer,
+      onChat: async (text: string) => {
+        const r = applyChat(social, { id: viewer, name: me?.name ?? '?' }, text, Date.now());
+        if (!r.ok) return r.error;
+        setSocial(r.social);
+        return null;
+      },
+      onTrackEnded: (key: string) => {
+        setSocial((s) => trackEnded(s, key, Date.now()) ?? s);
+      },
+    };
+  }, [state, viewer, social]);
 
   if (!state) {
     return (
@@ -170,6 +192,7 @@ export default function LocalPage() {
     <Table
       view={viewFor(state, viewer)}
       onIntent={onIntent}
+      social={socialProps}
       onExit={() => setState(null)}
       topBar={<span className="rounded-full bg-black/30 px-2 py-1 text-xs">Modo local · viendo como {viewerName}</span>}
     />

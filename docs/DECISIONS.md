@@ -56,3 +56,18 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
 ## Reglas de la casa
 
 1. **Rebaños para ganar: 3 con cualquier número de jugadores** (la spec pedía 5 con 2–3 jugadores, 4 con 4 y 3 con 5–6). Cambiado a petición del usuario para partidas más rápidas. Para volver a la regla original, edita `flocksToWin` en `src/engine/deck.config.json`.
+
+## Chat y música (DJ Oveja)
+
+- El chat y la música se guardan dentro de `rooms.state` como `state.social` (no hace falta migración).
+  El motor no lo lee ni lo modifica; `mutateRoom` lo conserva en cada escritura y `viewResponse` lo separa de la vista del juego.
+- Lógica pura y compartida en `src/lib/social.ts` (servidor y partida local). Historial: 60 mensajes; máx. 200 caracteres;
+  5 mensajes cada 5 s por jugador. Las respuestas de ayuda/errores del DJ son privadas (`only`).
+- Música a elección: solo vídeos de YouTube mediante el **reproductor oficial incrustado** (IFrame API), visible y de al menos
+  200×200 px como exigen sus condiciones. No se descarga ni se extrae audio. El servidor valida el enlace con el oEmbed público
+  de YouTube (sin clave) para obtener el título y rechazar vídeos privados o que no permiten insertarse.
+- "Radio de la casa": 4 emisoras de música original generada con Web Audio (`src/components/radio.ts`), sin grabaciones.
+- Lo que suena es común a la sala; el volumen y el silencio son de cada jugador (localStorage).
+- Fin de canción: cada cliente avisa con la clave de la pista; el servidor avanza solo si sigue siendo la actual y lleva ≥5 s
+  sonando. Un error de carga en un navegador se muestra solo a ese jugador y no salta la canción a los demás.
+- En `127.0.0.1` YouTube no permite el reproductor incrustado; en `localhost` y en el dominio de Vercel sí.

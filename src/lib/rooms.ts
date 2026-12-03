@@ -5,11 +5,15 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { tick } from '@/engine/reducer';
 import type { GameState } from '@/engine/types';
 import { viewFor, type GameView } from '@/engine/view';
+import { socialView, type Social, type SocialView } from './social';
 import { broadcastVersion, supabaseAdmin, supabaseConfigured } from './supabase/server';
+
+/** Estado guardado: el del juego más el chat/música (que el motor no toca). */
+export type RoomState = GameState & { social?: Social };
 
 export interface RoomRow {
   code: string;
-  state: GameState;
+  state: RoomState;
   version: number;
   tokens: Record<string, string>;
   updated_at?: string;
@@ -20,7 +24,7 @@ interface RoomStore {
   /** false si el código ya existe. */
   insert(row: RoomRow): Promise<boolean>;
   /** Escribe solo si la versión sigue siendo `expected`; devuelve la nueva versión o null si hubo conflicto. */
-  update(code: string, expected: number, state: GameState, tokens: Record<string, string>): Promise<number | null>;
+  update(code: string, expected: number, state: RoomState, tokens: Record<string, string>): Promise<number | null>;
   deleteInactive(olderThan: Date): Promise<number>;
 }
 
@@ -154,17 +158,20 @@ export async function loadRoom(code: string): Promise<RoomRow> {
  */
 export async function mutateRoom(
   code: string,
-  fn: (row: RoomRow) => { state: GameState; tokens?: Record<string, string> } | null,
+  fn: (row: RoomRow) => { state: GameState; tokens?: Record<string, string>; social?: Social } | null,
 ): Promise<RoomRow> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const row = await loadRoom(code);
     const next = fn(row);
     if (!next) return row;
     const tokens = next.tokens ?? row.tokens;
-    const version = await store().update(row.code, row.version, next.state, tokens);
+    // El chat y la música se conservan aunque la función solo devuelva el estado del juego.
+    const social = next.social ?? row.state.social;
+    const state: RoomState = social ? { ...next.state, social } : next.state;
+    const version = await store().update(row.code, row.version, state, tokens);
     if (version !== null) {
       await broadcastVersion(row.code, version);
-      return { ...row, state: next.state, tokens, version };
+      return { ...row, state, tokens, version };
     }
   }
   throw new HttpError(409, 'La sala cambió a la vez que tu jugada. Inténtalo de nuevo.');
@@ -182,11 +189,13 @@ export interface ViewResponse {
   code: string;
   version: number;
   view: GameView;
+  social: SocialView;
   serverNow: number;
 }
 
 export function viewResponse(row: RoomRow, playerId: string): ViewResponse {
-  return { code: row.code, version: row.version, view: viewFor(row.state, playerId), serverNow: Date.now() };
+  const { social, ...game } = row.state;
+  return { code: row.code, version: row.version, view: viewFor(game, playerId), social: socialView(social, playerId), serverNow: Date.now() };
 }
 
 /** Convierte errores en respuestas JSON legibles. */

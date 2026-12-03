@@ -2,9 +2,10 @@
 // Sala online: unirse, lobby (código para compartir, empezar) y la mesa de juego.
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Intent } from '@/engine/types';
 import { Btn } from '@/components/Modal';
+import { SidePanel, type SocialProps } from '@/components/SidePanel';
 import { Table } from '@/components/Table';
 import { ApiError, api, forgetSeat, loadSeat, saveName, saveSeat, savedName, type Seat } from '@/lib/client';
 import { useRoom } from '@/lib/useRoom';
@@ -35,10 +36,11 @@ export default function RoomPage() {
   );
 }
 
-function Center({ children }: { children: React.ReactNode }) {
+function Center({ children, side }: { children: React.ReactNode; side?: React.ReactNode }) {
   return (
-    <main className="flex min-h-screen items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-3xl bg-amber-50 p-6 text-center shadow-2xl">{children}</div>
+    <main className="flex min-h-screen flex-col items-center justify-center gap-4 p-4 lg:flex-row lg:items-stretch lg:py-10">
+      <div className="w-full max-w-md self-center rounded-3xl bg-amber-50 p-6 text-center shadow-2xl">{children}</div>
+      {side && <div className="flex w-full max-w-md flex-col lg:max-h-[80vh] lg:w-[320px]">{side}</div>}
     </main>
   );
 }
@@ -112,6 +114,27 @@ function Room({ seat, onLostSeat, onExit }: { seat: Seat; onLostSeat: () => void
     [seat, data?.version, accept, refresh],
   );
 
+  const socialProps = useMemo<SocialProps | undefined>(
+    () =>
+      data?.social && {
+        social: data.social,
+        me: seat.playerId,
+        clockOffset,
+        onChat: async (text: string) => {
+          try {
+            accept(await api.chat(seat, text));
+            return null;
+          } catch (e) {
+            return (e as ApiError).message;
+          }
+        },
+        onTrackEnded: (key: string) => {
+          api.trackEnded(seat, key).then(accept, () => refresh());
+        },
+      },
+    [data?.social, seat, clockOffset, accept, refresh],
+  );
+
   if (!data) return <Center>{error ? error.message : 'Conectando con la sala…'}</Center>;
   const v = data.view;
 
@@ -119,7 +142,7 @@ function Room({ seat, onLostSeat, onExit }: { seat: Seat; onLostSeat: () => void
     const isHost = v.hostId === v.you;
     const link = typeof window !== 'undefined' ? `${window.location.origin}/sala/${data.code}` : '';
     return (
-      <Center>
+      <Center side={<SidePanel log={v.log} socialProps={socialProps} />}>
         <h1 className="text-2xl font-black">Sala</h1>
         <p className="font-mono text-5xl font-black tracking-[0.3em]">{data.code}</p>
         <p className="mb-2 text-sm text-stone-600">Comparte este código (o el enlace) con tus amigos.</p>
@@ -177,6 +200,7 @@ function Room({ seat, onLostSeat, onExit }: { seat: Seat; onLostSeat: () => void
       clockOffset={clockOffset}
       onDeadline={refresh}
       onExit={onExit}
+      social={socialProps}
       topBar={
         <span className="rounded-full bg-black/30 px-2 py-1 font-mono text-xs" title={mode === 'realtime' ? 'Tiempo real conectado' : 'Consultando al servidor'}>
           Sala {data.code} {mode === 'realtime' ? '🟢' : '🟡'}

@@ -5,6 +5,7 @@ import { POST as join } from '../rooms/[code]/join/route';
 import { POST as start } from '../rooms/[code]/start/route';
 import { GET as view } from '../rooms/[code]/view/route';
 import { POST as intent } from '../rooms/[code]/intent/route';
+import { POST as chat } from '../rooms/[code]/chat/route';
 
 interface Seat {
   code: string;
@@ -89,5 +90,53 @@ describe('Salas por HTTP', () => {
     expect(after.version).toBeGreaterThan(a.version);
     // si el robo sacó un depredador con elección, el turno pasa después de elegir
     if (after.view.phase !== 'choice') expect(after.view.currentId).toBe(other.playerId);
+  });
+});
+
+describe('Chat y música por HTTP', () => {
+  it('el chat llega a todos, sobrevive a las jugadas y las respuestas privadas del DJ no se filtran', async () => {
+    const host: Seat = await (await create(post({ name: 'Ana' }))).json();
+    const guest: Seat = { ...(await (await join(post({ name: 'Beto' }), ctx(host.code))).json()), code: host.code };
+    expect((await chat(post({ text: 'hola' }), ctx(host.code))).status).toBe(401);
+    expect((await chat(post({ text: 'hola' }, host), ctx(host.code))).status).toBe(200);
+    expect((await chat(post({ text: '/ayuda' }, guest), ctx(host.code))).status).toBe(200);
+    expect((await chat(post({ text: '/radio granja' }, guest), ctx(host.code))).status).toBe(200);
+    expect((await chat(post({ text: '' }, guest), ctx(host.code))).status).toBe(422);
+    await start(post({}, host), ctx(host.code));
+    const h = (await getView(host)).body;
+    const g = (await getView(guest)).body;
+    expect(h.view.phase).not.toBe('lobby');
+    expect(h.social.now).toMatchObject({ kind: 'radio', station: 'granja', byName: 'Beto' });
+    expect(h.social.chat.some((m: { text: string }) => m.text === 'hola')).toBe(true);
+    expect(h.social.chat.some((m: { only?: string }) => m.only)).toBe(false);
+    expect(g.social.chat.some((m: { only?: string }) => m.only === guest.playerId)).toBe(true);
+    expect(h.view).not.toHaveProperty('social');
+  });
+
+  it('/play valida el vídeo con YouTube y usa su título', async () => {
+    const host: Seat = await (await create(post({ name: 'Ana' }))).json();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).includes('aaaaaaaaaaa') ? new Response('Not Found', { status: 404 }) : Response.json({ title: 'Mi canción' }),
+    );
+    try {
+      let body = await (await chat(post({ text: '/play https://youtu.be/dQw4w9WgXcQ' }, host), ctx(host.code))).json();
+      expect(body.social.now).toMatchObject({ kind: 'yt', videoId: 'dQw4w9WgXcQ', title: 'Mi canción' });
+      body = await (await chat(post({ text: '/play aaaaaaaaaaa' }, host), ctx(host.code))).json();
+      expect(body.social.queue).toHaveLength(0);
+      expect(body.social.chat.at(-1).text).toMatch(/no existe/);
+      // fin de canción: se ignora una clave vieja
+      body = await (await chat(post({ ended: 'nope' }, host), ctx(host.code))).json();
+      expect(body.social.now).not.toBeNull();
+      const key = body.social.now.key;
+      body = await (await chat(post({ ended: key }, host), ctx(host.code))).json();
+      expect(body.social.now).not.toBeNull(); // recién empezada: se ignora
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_000);
+      body = await (await chat(post({ ended: key }, host), ctx(host.code))).json();
+      vi.useRealTimers();
+      expect(body.social.now).toBeNull();
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

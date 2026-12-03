@@ -2,6 +2,7 @@
 // Cliente HTTP del navegador: guarda el asiento (playerId + playerToken) en localStorage.
 import type { Intent } from '@/engine/types';
 import type { GameView } from '@/engine/view';
+import type { SocialView } from './social';
 
 export interface Seat {
   code: string;
@@ -13,6 +14,7 @@ export interface ViewResponse {
   code: string;
   version: number;
   view: GameView;
+  social?: SocialView;
   serverNow: number;
 }
 
@@ -77,4 +79,6 @@ export const api = {
   view: (seat: Seat) => call<ViewResponse>(`/api/rooms/${seat.code}/view`, { seat }),
   intent: (seat: Seat, version: number, intent: Intent) =>
     call<ViewResponse>(`/api/rooms/${seat.code}/intent`, { method: 'POST', body: JSON.stringify({ version, intent }), seat }),
+  chat: (seat: Seat, text: string) => call<ViewResponse>(`/api/rooms/${seat.code}/chat`, { method: 'POST', body: JSON.stringify({ text }), seat }),
+  trackEnded: (seat: Seat, key: string) => call<ViewResponse>(`/api/rooms/${seat.code}/chat`, { method: 'POST', body: JSON.stringify({ ended: key }), seat }),
 };

@@ -12,7 +12,7 @@ import { ChoiceDialog, DiscardViewer, PickExposedFlock, TargetDialog, choiceTitl
 import { dropIntent, parseDrop, type DropResult } from './dnd';
 import { EffectsLayer, emitFx } from './Effects';
 import { FlockList } from './Flocks';
-import { LogPanel } from './LogPanel';
+import { SidePanel, type SocialProps } from './SidePanel';
 import { Btn } from './Modal';
 import { flushMotion, flyBack, rectOf, reducedMotion, setForcedOrigin, clearForcedOrigin, type MotionHints, type Rect } from './motion';
 import { AttackOverlay, WinnerOverlay, describePending } from './Overlays';
@@ -28,6 +28,8 @@ export interface TableProps {
   onDeadline?: () => void;
   onExit?: () => void;
   topBar?: React.ReactNode;
+  /** Chat y música de la sala (si no se pasa, solo se muestra el registro). */
+  social?: SocialProps;
 }
 
 type Dialog =
@@ -54,7 +56,7 @@ interface DragState {
 
 const center = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
-export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, topBar }: TableProps) {
+export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, topBar, social }: TableProps) {
   const [selected, setSelected] = useState<string[]>([]);
   const [fieldMode, setFieldMode] = useState<null | 'trade' | 'buy'>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -649,7 +651,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
         )}
       </main>
 
-      <LogPanel log={view.log} />
+      <SidePanel log={view.log} socialProps={social} />
 
       {/* carta que se arrastra y su etiqueta */}
       {dragCard && (

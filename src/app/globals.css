@@ -146,3 +146,8 @@ body.rd-dragging, body.rd-dragging * { cursor: grabbing !important; user-select:
 /* barra de tiempo que se vacía (avisos que se cierran solos) */
 @keyframes timebar { from { width: 100%; } to { width: 0%; } }
 .timebar { animation-name: timebar; animation-timing-function: linear; animation-fill-mode: both; }
+
+/* ecualizador de la radio */
+@keyframes eq { 0%, 100% { height: 20%; } 50% { height: 100%; } }
+.eq-bar { height: 40%; animation: eq 0.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .eq-bar { animation: none; } }
