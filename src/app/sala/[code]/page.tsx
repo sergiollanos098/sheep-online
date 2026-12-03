@@ -131,8 +131,12 @@ function Room({ seat, onLostSeat, onExit }: { seat: Seat; onLostSeat: () => void
         onTrackEnded: (key: string) => {
           api.trackEnded(seat, key).then(accept, () => refresh());
         },
+        onTrackBlocked: (key: string) => {
+          api.trackBlocked(seat, key).then(accept, () => refresh());
+        },
+        voters: data.view.players.length,
       },
-    [data?.social, seat, clockOffset, accept, refresh],
+    [data?.social, data?.view.players.length, seat, clockOffset, accept, refresh],
   );
 
   if (!data) return <Center>{error ? error.message : 'Conectando con la sala…'}</Center>;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, parseYouTubeId, socialView, trackEnded, type Social } from '../social';
+import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, parseYouTubeId, socialView, trackEnded, trackUnplayable, votesNeeded, type Social } from '../social';
 
 const ana = { id: 'a', name: 'Ana' };
 const beto = { id: 'b', name: 'Beto' };
@@ -80,5 +80,49 @@ describe('Chat y DJ', () => {
     expect(applyChat(s, beto, 'yo sí', 1006).ok).toBe(true);
     for (let i = 0; i < 100; i++) s = ok(applyChat(s, { id: `p${i}`, name: 'X' }, 'hola', 10_000 + i * 10_000));
     expect(s.chat).toHaveLength(CHAT_KEEP);
+  });
+});
+
+describe('Votaciones del DJ', () => {
+  const cami = { id: 'c', name: 'Cami' };
+  it('mayoría estricta', () => {
+    expect([1, 2, 3, 4, 5, 6].map(votesNeeded)).toEqual([1, 2, 2, 3, 3, 4]);
+  });
+
+  it('saltar la canción de otro necesita mayoría; los votos repetidos no cuentan', () => {
+    let s = ok(applyChat(undefined, ana, '/play dQw4w9WgXcQ', 1000, { voters: 3 }));
+    s = ok(applyChat(s, beto, '/play aaaaaaaaaaa', 1000, { voters: 3 }));
+    s = ok(applyChat(s, beto, '/skip', 2000, { voters: 3 }));
+    s = ok(applyChat(s, beto, '/skip', 2100, { voters: 3 }));
+    expect(s.now).toMatchObject({ videoId: 'dQw4w9WgXcQ' });
+    expect(socialView(s, 'a').skipVotes).toEqual(['b']);
+    s = ok(applyChat(s, cami, '/skip', 2200, { voters: 3 }));
+    expect(s.now).toMatchObject({ videoId: 'aaaaaaaaaaa' });
+    expect(s.skipVotes).toEqual([]);
+  });
+
+  it('quien pidió la canción la salta sin votar', () => {
+    let s = ok(applyChat(undefined, ana, '/play dQw4w9WgXcQ', 1000, { voters: 4 }));
+    s = ok(applyChat(s, ana, '/skip', 2000, { voters: 4 }));
+    expect(s.now).toBeNull();
+  });
+
+  it('apagar también va por votación', () => {
+    let s = ok(applyChat(undefined, ana, '/radio granja', 1000, { voters: 2 }));
+    s = ok(applyChat(s, ana, '/stop', 2000, { voters: 2 }));
+    expect(s.now).not.toBeNull();
+    s = ok(applyChat(s, beto, '/stop', 2100, { voters: 2 }));
+    expect(s.now).toBeNull();
+    expect(s.stopVotes).toEqual([]);
+  });
+
+  it('un vídeo bloqueado por su dueño se salta para todos al momento, una sola vez', () => {
+    let s = ok(applyChat(undefined, ana, '/play dQw4w9WgXcQ', 1000));
+    s = ok(applyChat(s, beto, '/play aaaaaaaaaaa', 1000));
+    const key = s.now!.key;
+    const after = trackUnplayable(s, key, 1500)!;
+    expect(after.now).toMatchObject({ videoId: 'aaaaaaaaaaa' });
+    expect(after.chat.some((m) => m.by === DJ_ID && m.text.includes('bloquea'))).toBe(true);
+    expect(trackUnplayable(after, key, 1600)).toBeNull();
   });
 });

@@ -1,19 +1,23 @@
 'use client';
-// Reproductor compartido de la sala: vídeos de YouTube (reproductor oficial incrustado) o la radio de la casa.
-// Lo que suena lo decide la sala (comandos del DJ); el volumen es de cada jugador.
+// Reproductor compartido de la sala, al estilo de un bot de música: lo que suena es igual para todos
+// (YouTube incrustado sin controles, sincronizado con el servidor, o la radio de la casa); saltar y apagar
+// se decide por votación; el volumen es de cada jugador.
 import { useEffect, useRef, useState } from 'react';
-import { STATIONS, trackLabel, type NowPlaying, type StationId, type Track } from '@/lib/social';
+import { STATIONS, trackLabel, votesNeeded, type NowPlaying, type SocialView, type StationId } from '@/lib/social';
 import { radio } from './radio';
 
 // ───────── API del reproductor de YouTube (mínimo necesario) ─────────
 interface YTPlayer {
   loadVideoById(o: { videoId: string; startSeconds?: number }): void;
+  seekTo(s: number, allowSeekAhead: boolean): void;
+  playVideo(): void;
   setVolume(v: number): void;
   mute(): void;
   unMute(): void;
-  stopVideo(): void;
   destroy(): void;
   getPlayerState(): number;
+  getCurrentTime(): number;
+  getDuration(): number;
 }
 interface YTNamespace {
   Player: new (
@@ -52,14 +56,25 @@ function loadYouTube(): Promise<YTNamespace> {
 
 const YT_ENDED = 0;
 const YT_PLAYING = 1;
+const YT_PAUSED = 2;
+/** Errores en los que el dueño del vídeo impide insertarlo: es del vídeo, no del navegador. */
+const OWNER_BLOCKED = new Set([101, 150]);
+const RESYNC_DRIFT_S = 4;
+
+const fmt = (s: number) => {
+  if (!Number.isFinite(s) || s < 0) return '0:00';
+  const m = Math.floor(s / 60);
+  return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+};
 
 // ───────── volumen local ─────────
 function useLocalVolume() {
   const [volume, setVolume] = useState(0.5);
   const [muted, setMuted] = useState(false);
   useEffect(() => {
-    const v = Number(localStorage.getItem('rd:music-vol'));
-    if (Number.isFinite(v) && localStorage.getItem('rd:music-vol') !== null) setVolume(Math.min(1, Math.max(0, v)));
+    const raw = localStorage.getItem('rd:music-vol');
+    const v = Number(raw);
+    if (raw !== null && Number.isFinite(v)) setVolume(Math.min(1, Math.max(0, v)));
     setMuted(localStorage.getItem('rd:music-mute') === '1');
   }, []);
   return {
@@ -83,25 +98,29 @@ function YouTubeBox({
   volume,
   muted,
   onEnded,
+  onBlocked,
 }: {
   track: Extract<NowPlaying, { kind: 'yt' }>;
   clockOffset: number;
   volume: number;
   muted: boolean;
   onEnded: (key: string) => void;
+  onBlocked: (key: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const player = useRef<YTPlayer | null>(null);
   const ready = useRef(false);
-  const keyRef = useRef(track.key);
-  const endedRef = useRef(onEnded);
-  endedRef.current = onEnded;
+  const trackRef = useRef(track);
+  trackRef.current = track;
+  const cbs = useRef({ onEnded, onBlocked });
+  cbs.current = { onEnded, onBlocked };
+  const loadedKey = useRef(track.key);
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const startAt = () => {
-    const s = (Date.now() + clockOffset - track.startedAt) / 1000;
-    return s < 3 ? 0 : Math.floor(s);
-  };
+  const [progress, setProgress] = useState({ cur: 0, dur: 0 });
+
+  /** Segundo en el que debería ir la canción según el servidor. */
+  const expected = () => Math.max(0, (Date.now() + clockOffset - trackRef.current.startedAt) / 1000);
 
   // Crea el reproductor una vez.
   useEffect(() => {
@@ -110,11 +129,13 @@ function YouTubeBox({
       if (cancelled || !host.current) return;
       const div = document.createElement('div');
       host.current.appendChild(div);
+      const start = expected();
       player.current = new YT.Player(div, {
         width: '100%',
         height: '100%',
         videoId: track.videoId,
-        playerVars: { autoplay: 1, start: startAt(), playsinline: 1, rel: 0, modestbranding: 1 },
+        // Sin controles: la reproducción es común a la sala (nadie pausa ni adelanta por su cuenta).
+        playerVars: { autoplay: 1, start: start < 3 ? 0 : Math.floor(start), controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
         events: {
           onReady: (e) => {
             ready.current = true;
@@ -126,11 +147,15 @@ function YouTubeBox({
               setBlocked(false);
               setFailed(null);
             }
-            if (e.data === YT_ENDED) endedRef.current(keyRef.current);
+            if (e.data === YT_ENDED) cbs.current.onEnded(loadedKey.current);
           },
           onAutoplayBlocked: () => setBlocked(true),
-          // Un error es local (red, navegador, región...): se avisa solo a este jugador, sin saltar la canción a los demás.
-          onError: (e) => setFailed(e.data === 101 || e.data === 150 ? 'Este vídeo no permite reproducirse fuera de YouTube.' : `No se pudo cargar el vídeo aquí (error ${e.data}).`),
+          onError: (e) => {
+            if (OWNER_BLOCKED.has(e.data)) {
+              setFailed('El dueño de este vídeo no permite reproducirlo fuera de YouTube. Saltando…');
+              cbs.current.onBlocked(loadedKey.current);
+            } else setFailed(`No se pudo cargar el vídeo en tu navegador (error ${e.data}).`);
+          },
         },
       });
     });
@@ -145,10 +170,12 @@ function YouTubeBox({
 
   // Cambio de canción.
   useEffect(() => {
-    if (keyRef.current === track.key) return;
-    keyRef.current = track.key;
+    if (loadedKey.current === track.key) return;
+    loadedKey.current = track.key;
     setFailed(null);
-    if (ready.current) player.current?.loadVideoById({ videoId: track.videoId, startSeconds: startAt() });
+    setProgress({ cur: 0, dur: 0 });
+    const start = expected();
+    if (ready.current) player.current?.loadVideoById({ videoId: track.videoId, startSeconds: start < 3 ? 0 : Math.floor(start) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track.key]);
 
@@ -159,12 +186,40 @@ function YouTubeBox({
     else player.current.unMute();
   }, [volume, muted]);
 
+  // Progreso y resincronización: si alguien se desfasa (pausa, pestaña dormida), vuelve al punto común.
+  useEffect(() => {
+    const t = setInterval(() => {
+      const p = player.current;
+      if (!ready.current || !p) return;
+      const cur = p.getCurrentTime() || 0;
+      const dur = p.getDuration() || 0;
+      setProgress({ cur, dur });
+      const state = p.getPlayerState();
+      if (state !== YT_PLAYING && state !== YT_PAUSED) return;
+      const want = expected();
+      if (dur && want < dur - 2 && Math.abs(cur - want) > RESYNC_DRIFT_S) p.seekTo(want, true);
+      if (state === YT_PAUSED && !blocked) p.playVideo();
+    }, 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blocked]);
+
+  const pct = progress.dur ? Math.min(100, (progress.cur / progress.dur) * 100) : 0;
   return (
-    <div className="relative">
-      {/* El reproductor oficial debe verse completo (mín. 200×200). */}
-      <div ref={host} className="h-[200px] w-full overflow-hidden rounded-lg bg-black" />
-      {blocked && <p className="mt-1 text-[11px] text-amber-200">Tu navegador bloqueó el autoplay: pulsa ▶ en el vídeo.</p>}
-      {failed && <p className="mt-1 text-[11px] text-red-300">{failed} Pulsa ⏭ para pasar a la siguiente.</p>}
+    <div>
+      {/* Reproductor oficial al tamaño mínimo que permite YouTube (200×200); no se puede ocultar ni separar el audio. */}
+      <div className="relative mx-auto h-[200px] w-[200px] overflow-hidden rounded-lg bg-black">
+        <div ref={host} className="absolute inset-0" />
+      </div>
+      <div className="mt-2 flex items-center gap-2 text-[10px] tabular-nums text-white/70">
+        <span>{fmt(progress.cur)}</span>
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/15">
+          <div className="h-full rounded-full bg-lime-400 transition-[width] duration-1000 ease-linear" style={{ width: `${pct}%` }} />
+        </div>
+        <span>{fmt(progress.dur)}</span>
+      </div>
+      {blocked && <p className="mt-1 text-[11px] text-amber-200">Tu navegador bloqueó el sonido automático: pulsa sobre el vídeo para unirte.</p>}
+      {failed && <p className="mt-1 text-[11px] text-red-300">{failed}</p>}
     </div>
   );
 }
@@ -201,55 +256,94 @@ function RadioBox({ station, volume, muted }: { station: StationId; volume: numb
 }
 
 export interface MusicPanelProps {
-  now: NowPlaying | null;
-  queue: Track[];
+  social: SocialView;
+  /** Jugadores que votan (para mostrar cuántos votos faltan). */
+  voters: number;
+  me: string | null;
   clockOffset?: number;
   onCommand: (text: string) => void;
   onEnded: (key: string) => void;
+  onBlocked: (key: string) => void;
 }
 
-export function MusicPanel({ now, queue, clockOffset = 0, onCommand, onEnded }: MusicPanelProps) {
+export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onEnded, onBlocked }: MusicPanelProps) {
+  const { now, queue, skipVotes, stopVotes } = social;
   const { volume, muted, setVolume, toggleMute } = useLocalVolume();
   const [link, setLink] = useState('');
+  const need = votesNeeded(voters);
+  const mine = now?.by === me;
+  const votedSkip = !!me && skipVotes.includes(me);
+  const votedStop = !!me && stopVotes.includes(me);
+
   return (
-    <section className="shrink-0 rounded-2xl bg-stone-900/80 p-3 text-stone-100 shadow-inner" aria-label="Música">
+    <section className="shrink-0 rounded-2xl bg-stone-900/85 p-3 text-stone-100 shadow-inner" aria-label="Música">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-bold uppercase tracking-wide text-amber-300">🎧 Música</h2>
-        <div className="flex items-center gap-1">
-          <button className="rounded px-1 text-sm" onClick={toggleMute} title={muted ? 'Activar sonido (solo para ti)' : 'Silenciar (solo para ti)'}>
-            {muted ? '🔇' : '🔊'}
+        <h2 className="text-sm font-bold uppercase tracking-wide text-amber-300">🎧 DJ Oveja</h2>
+        <div className="flex items-center gap-1" title="Tu volumen (solo para ti)">
+          <button className="rounded px-1 text-sm" onClick={toggleMute} aria-label={muted ? 'Activar sonido' : 'Silenciar'}>
+            {muted ? '🔇' : volume < 0.35 ? '🔈' : '🔊'}
           </button>
           <input
             type="range"
             min={0}
             max={1}
             step={0.05}
-            value={volume}
-            onChange={(e) => setVolume(Number(e.target.value))}
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              setVolume(Number(e.target.value));
+              if (muted) toggleMute();
+            }}
             className="w-20 accent-lime-400"
-            aria-label="Volumen de la música (solo para ti)"
+            aria-label="Tu volumen (solo para ti)"
           />
         </div>
       </div>
 
-      {now?.kind === 'yt' && <YouTubeBox track={now} clockOffset={clockOffset} volume={volume} muted={muted} onEnded={onEnded} />}
-      {now?.kind === 'radio' && <RadioBox station={now.station} volume={volume} muted={muted} />}
-      {now && (
-        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-white/80">
-          <span className="truncate" title={trackLabel(now)}>
-            {trackLabel(now)} · {now.byName}
-          </span>
-          <span className="flex shrink-0 gap-1">
-            <button className="rounded bg-white/10 px-1.5 hover:bg-white/20" onClick={() => onCommand('/skip')} title="Siguiente (para todos)">
-              ⏭
+      {now ? (
+        <div className="rounded-xl bg-black/25 p-2">
+          <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-lime-300">Sonando ahora</div>
+          {now.kind === 'yt' && <YouTubeBox track={now} clockOffset={clockOffset} volume={volume} muted={muted} onEnded={onEnded} onBlocked={onBlocked} />}
+          {now.kind === 'radio' && <RadioBox station={now.station} volume={volume} muted={muted} />}
+          <div className="mt-1 truncate text-xs font-bold" title={trackLabel(now)}>
+            {trackLabel(now)}
+          </div>
+          <div className="text-[10px] text-white/60">pedida por {now.byName}</div>
+          <div className="mt-2 flex gap-1">
+            <button
+              onClick={() => onCommand('/skip')}
+              disabled={votedSkip}
+              className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-bold ${votedSkip ? 'bg-lime-600/60 text-white' : 'bg-white/10 hover:bg-white/20'}`}
+              title={mine ? 'Es tu canción: la saltas directamente' : 'Se salta cuando vota la mayoría'}
+            >
+              ⏭ {mine ? 'Saltar' : votedSkip ? 'Votaste' : 'Votar saltar'} {!mine && `(${skipVotes.length}/${need})`}
             </button>
-            <button className="rounded bg-white/10 px-1.5 hover:bg-white/20" onClick={() => onCommand('/stop')} title="Apagar (para todos)">
-              ⏹
+            <button
+              onClick={() => onCommand('/stop')}
+              disabled={votedStop}
+              className={`rounded-lg px-2 py-1 text-[11px] font-bold ${votedStop ? 'bg-red-600/60 text-white' : 'bg-white/10 hover:bg-white/20'}`}
+              title="Se apaga cuando vota la mayoría"
+            >
+              ⏹ {stopVotes.length}/{need}
             </button>
-          </span>
+          </div>
         </div>
+      ) : (
+        <p className="rounded-xl bg-black/25 p-2 text-xs text-white/70">
+          No suena nada. Pega un enlace de YouTube, elige una emisora o escribe <b>/play</b> en el chat.
+        </p>
       )}
-      {queue.length > 0 && <div className="mt-1 text-[11px] text-white/60">En cola: {queue.length} · siguiente: {trackLabel(queue[0])}</div>}
+
+      {queue.length > 0 && (
+        <ol className="mt-2 space-y-0.5 text-[11px] text-white/80">
+          <li className="text-[10px] font-bold uppercase tracking-wider text-white/50">En cola</li>
+          {queue.slice(0, 5).map((t, i) => (
+            <li key={t.key} className="truncate">
+              <span className="text-white/50">{i + 1}.</span> {trackLabel(t)} <span className="text-white/50">· {t.byName}</span>
+            </li>
+          ))}
+          {queue.length > 5 && <li className="text-white/50">…y {queue.length - 5} más</li>}
+        </ol>
+      )}
 
       <div className="mt-2 flex flex-wrap gap-1">
         {(Object.keys(STATIONS) as StationId[]).map((id) => (
@@ -280,7 +374,7 @@ export function MusicPanel({ now, queue, clockOffset = 0, onCommand, onEnded }: 
           aria-label="Enlace de YouTube"
         />
         <button className="rounded-lg bg-lime-500 px-2 text-xs font-bold text-white disabled:opacity-40" disabled={!link.trim()}>
-          ▶
+          ➕
         </button>
       </form>
     </section>

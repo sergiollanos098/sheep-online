@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { makeConfig } from '@/engine/config';
 import { botDecide, makeRand } from '@/engine/bot';
-import { applyChat, emptySocial, socialView, trackEnded, type Social } from '@/lib/social';
+import { applyChat, emptySocial, socialView, trackEnded, trackUnplayable, type Social } from '@/lib/social';
 import type { SocialProps } from '@/components/SidePanel';
 import { addPlayer, applyIntent, createLobby, eligibleResponders, startGame } from '@/engine/reducer';
 import type { GameState, Intent } from '@/engine/types';
@@ -109,17 +109,23 @@ export default function LocalPage() {
   const socialProps = useMemo<SocialProps | undefined>(() => {
     if (!state || !viewer) return undefined;
     const me = state.players.find((p) => p.id === viewer);
+    // En local votan las personas (los bots no).
+    const voters = state.players.filter((p) => !p.isBot).length;
     return {
+      voters,
       social: socialView(social, viewer),
       me: viewer,
       onChat: async (text: string) => {
-        const r = applyChat(social, { id: viewer, name: me?.name ?? '?' }, text, Date.now());
+        const r = applyChat(social, { id: viewer, name: me?.name ?? '?' }, text, Date.now(), { voters });
         if (!r.ok) return r.error;
         setSocial(r.social);
         return null;
       },
       onTrackEnded: (key: string) => {
         setSocial((s) => trackEnded(s, key, Date.now()) ?? s);
+      },
+      onTrackBlocked: (key: string) => {
+        setSocial((s) => trackUnplayable(s, key, Date.now()) ?? s);
       },
     };
   }, [state, viewer, social]);

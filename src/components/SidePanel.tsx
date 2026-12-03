@@ -11,6 +11,10 @@ export interface SocialProps {
   /** Envía un mensaje o comando; devuelve un error legible o null. */
   onChat: (text: string) => Promise<string | null>;
   onTrackEnded: (key: string) => void;
+  /** El dueño del vídeo bloquea su reproducción fuera de YouTube: se salta para todos. */
+  onTrackBlocked: (key: string) => void;
+  /** Jugadores que pueden votar para saltar/apagar. */
+  voters: number;
   /** Mi id, para resaltar mis mensajes y no contarlos como no leídos. */
   me: string | null;
   clockOffset?: number;
@@ -130,11 +134,13 @@ export function SidePanel({ log, socialProps }: { log: string[]; socialProps?: S
   return (
     <aside className="flex min-h-0 flex-col gap-2 lg:max-h-screen">
       <MusicPanel
-        now={socialProps.social.now}
-        queue={socialProps.social.queue}
+        social={socialProps.social}
+        voters={socialProps.voters}
+        me={socialProps.me}
         clockOffset={socialProps.clockOffset}
         onCommand={(t) => void socialProps.onChat(t)}
         onEnded={socialProps.onTrackEnded}
+        onBlocked={socialProps.onTrackBlocked}
       />
       <section className="flex min-h-[260px] flex-1 flex-col rounded-2xl bg-stone-900/80 p-3 text-stone-100 shadow-inner">
         <div role="tablist" className="mb-2 flex gap-1">

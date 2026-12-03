@@ -68,6 +68,14 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
   de YouTube (sin clave) para obtener el título y rechazar vídeos privados o que no permiten insertarse.
 - "Radio de la casa": 4 emisoras de música original generada con Web Audio (`src/components/radio.ts`), sin grabaciones.
 - Lo que suena es común a la sala; el volumen y el silencio son de cada jugador (localStorage).
+- Estilo "bot de música": el reproductor de YouTube va sin controles (nadie pausa ni adelanta por su cuenta) y cada cliente
+  se resincroniza si se desfasa más de 4 s. **No se oculta el vídeo**: las condiciones de YouTube exigen que el reproductor
+  sea visible (mín. 200×200) y prohíben separar el audio; se muestra al tamaño mínimo.
+- Saltar (`/skip`) y apagar (`/stop`) van por votación con mayoría estricta de los jugadores de la sala (2 de 2, 2 de 3,
+  3 de 4...; en local votan solo las personas). Quien pidió la canción puede saltarla sin votar. Los votos se reinician
+  al cambiar de canción.
+- Vídeos cuyo dueño bloquea la reproducción fuera de YouTube (errores 101/150 del reproductor, p. ej. muchos de discográficas):
+  no se pueden detectar antes de cargarlos; el primer reproductor que lo detecta lo avisa y el DJ lo salta para todos.
 - Fin de canción: cada cliente avisa con la clave de la pista; el servidor avanza solo si sigue siendo la actual y lleva ≥5 s
-  sonando. Un error de carga en un navegador se muestra solo a ese jugador y no salta la canción a los demás.
+  sonando. Cualquier otro error de carga se muestra solo a ese jugador y no salta la canción a los demás.
 - En `127.0.0.1` YouTube no permite el reproductor incrustado; en `localhost` y en el dominio de Vercel sí.

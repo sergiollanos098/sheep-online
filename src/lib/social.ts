@@ -31,12 +31,24 @@ export interface Social {
   chat: ChatMsg[];
   now: NowPlaying | null;
   queue: Track[];
+  /** Votos para saltar la canción actual (ids de jugador); se reinician al cambiar de canción. */
+  skipVotes?: string[];
+  /** Votos para apagar la música. */
+  stopVotes?: string[];
 }
 
 export interface SocialView {
   chat: ChatMsg[];
   now: NowPlaying | null;
   queue: Track[];
+  skipVotes: string[];
+  stopVotes: string[];
+}
+
+/** Votos necesarios para saltar o apagar: mayoría estricta de los jugadores (2 de 2, 2 de 3, 3 de 4...). */
+export function votesNeeded(voters: number): number {
+  const n = Math.max(1, Math.floor(voters));
+  return n === 1 ? 1 : Math.floor(n / 2) + 1;
 }
 
 export const DJ_ID = 'dj';
@@ -84,6 +96,8 @@ export interface PlayMeta {
   title?: string;
   /** Motivo por el que el vídeo no se puede poner (no existe, no permite insertarse...). */
   rejected?: string;
+  /** Jugadores que pueden votar (para saltar/apagar por mayoría). Por defecto 1. */
+  voters?: number;
 }
 
 export type ChatResult = { ok: true; social: Social } | { ok: false; error: string };
@@ -92,7 +106,8 @@ const HELP = [
   'Comandos del DJ:',
   '• /play <enlace de YouTube> — pone una canción (o la añade a la cola)',
   `• /radio ${Object.keys(STATIONS).join(' | ')} — música original de la casa`,
-  '• /skip — siguiente canción · /stop — apagar la música',
+  '• /skip — votar para saltar la canción (quien la pidió la salta directamente)',
+  '• /stop — votar para apagar la música',
   '• /cola — ver qué viene después',
   'El volumen es solo tuyo: usa la barra del reproductor.',
 ].join('\n');
@@ -113,6 +128,8 @@ export function trackLabel(t: Track): string {
 }
 
 function startNext(s: Social, now: number): void {
+  s.skipVotes = [];
+  s.stopVotes = [];
   const next = s.queue.shift() ?? null;
   s.now = next ? { ...next, startedAt: now } : null;
   if (s.now) dj(s, now, `🎶 Ahora suena: ${trackLabel(s.now)} (pedida por ${s.now.byName})`);
@@ -164,6 +181,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
       push(s, { at: now, by: who.id, name: who.name, text });
       if (!s.now || s.now.kind === 'radio') {
         s.now = { ...track, startedAt: now };
+        s.skipVotes = [];
         dj(s, now, `🎶 Ahora suena: ${trackLabel(track)} (pedida por ${who.name})`);
       } else if (s.queue.length >= QUEUE_MAX) {
         dj(s, now, `La cola está llena (${QUEUE_MAX}). Espera un poco.`, who.id);
@@ -181,6 +199,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
       }
       push(s, { at: now, by: who.id, name: who.name, text });
       s.now = { kind: 'radio', key: `t${s.seq + 1}`, station: st, by: who.id, byName: who.name, startedAt: now };
+      s.skipVotes = [];
       dj(s, now, `📻 ${STATIONS[st].icon} Radio ${STATIONS[st].name}: ${STATIONS[st].text}.`);
       break;
     }
@@ -192,7 +211,18 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
         break;
       }
       push(s, { at: now, by: who.id, name: who.name, text });
-      startNext(s, now);
+      if (s.now.by === who.id) {
+        dj(s, now, `⏭ ${who.name} saltó su propia canción.`);
+        startNext(s, now);
+        break;
+      }
+      const votes = new Set(s.skipVotes ?? []).add(who.id);
+      const need = votesNeeded(meta.voters ?? 1);
+      s.skipVotes = [...votes];
+      if (votes.size >= need) {
+        dj(s, now, `⏭ Votación superada (${votes.size}/${need}): ¡siguiente!`);
+        startNext(s, now);
+      } else dj(s, now, `🗳️ ${who.name} vota saltar (${votes.size}/${need}). Escribe /skip para apoyar.`);
       break;
     }
     case 'stop':
@@ -202,9 +232,16 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
         break;
       }
       push(s, { at: now, by: who.id, name: who.name, text });
-      s.now = null;
-      s.queue = [];
-      dj(s, now, `🔇 ${who.name} apagó la música.`);
+      const votes = new Set(s.stopVotes ?? []).add(who.id);
+      const need = votesNeeded(meta.voters ?? 1);
+      s.stopVotes = [...votes];
+      if (votes.size >= need) {
+        s.now = null;
+        s.queue = [];
+        s.skipVotes = [];
+        s.stopVotes = [];
+        dj(s, now, `🔇 Votación superada (${votes.size}/${need}): música apagada.`);
+      } else dj(s, now, `🗳️ ${who.name} vota apagar la música (${votes.size}/${need}). Escribe /stop para apoyar.`);
       break;
     }
     case 'cola':
@@ -241,8 +278,26 @@ export function trackEnded(prev: Social | undefined, key: string, now: number): 
   return s;
 }
 
+/**
+ * Un reproductor informa de que el dueño del vídeo bloquea su reproducción fuera de YouTube (errores 101/150).
+ * Es una propiedad del vídeo, no del navegador, así que se salta para todos.
+ */
+export function trackUnplayable(prev: Social | undefined, key: string, now: number): Social | null {
+  if (!prev?.now || prev.now.key !== key || prev.now.kind !== 'yt') return null;
+  const s = JSON.parse(JSON.stringify(prev)) as Social;
+  dj(s, now, `⚠️ ${trackLabel(s.now!)} no se puede reproducir aquí: su dueño bloquea la reproducción fuera de YouTube. Saltando…`);
+  startNext(s, now);
+  return s;
+}
+
 /** Lo que ve un jugador: sin las respuestas privadas de otros. */
 export function socialView(s: Social | undefined, playerId: string | null): SocialView {
-  if (!s) return { chat: [], now: null, queue: [] };
-  return { chat: s.chat.filter((m) => !m.only || m.only === playerId), now: s.now, queue: s.queue };
+  if (!s) return { chat: [], now: null, queue: [], skipVotes: [], stopVotes: [] };
+  return {
+    chat: s.chat.filter((m) => !m.only || m.only === playerId),
+    now: s.now,
+    queue: s.queue,
+    skipVotes: s.skipVotes ?? [],
+    stopVotes: s.stopVotes ?? [],
+  };
 }

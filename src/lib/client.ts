@@ -80,5 +80,6 @@ export const api = {
   intent: (seat: Seat, version: number, intent: Intent) =>
     call<ViewResponse>(`/api/rooms/${seat.code}/intent`, { method: 'POST', body: JSON.stringify({ version, intent }), seat }),
   chat: (seat: Seat, text: string) => call<ViewResponse>(`/api/rooms/${seat.code}/chat`, { method: 'POST', body: JSON.stringify({ text }), seat }),
+  trackBlocked: (seat: Seat, key: string) => call<ViewResponse>(`/api/rooms/${seat.code}/chat`, { method: 'POST', body: JSON.stringify({ blocked: key }), seat }),
   trackEnded: (seat: Seat, key: string) => call<ViewResponse>(`/api/rooms/${seat.code}/chat`, { method: 'POST', body: JSON.stringify({ ended: key }), seat }),
 };

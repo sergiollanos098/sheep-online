@@ -140,3 +140,25 @@ describe('Chat y música por HTTP', () => {
     }
   });
 });
+
+describe('Votación por HTTP', () => {
+  it('con 2 jugadores, saltar la canción de otro necesita los 2 votos; un vídeo bloqueado se salta', async () => {
+    const host: Seat = await (await create(post({ name: 'Ana' }))).json();
+    const guest: Seat = { ...(await (await join(post({ name: 'Beto' }), ctx(host.code))).json()), code: host.code };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ title: 'Tema' }));
+    try {
+      await chat(post({ text: '/play dQw4w9WgXcQ' }, host), ctx(host.code));
+      let body = await (await chat(post({ text: '/play aaaaaaaaaaa' }, guest), ctx(host.code))).json();
+      expect(body.social.queue).toHaveLength(1);
+      body = await (await chat(post({ text: '/skip' }, guest), ctx(host.code))).json();
+      expect(body.social.now.videoId).toBe('dQw4w9WgXcQ');
+      expect(body.social.skipVotes).toEqual([guest.playerId]);
+      body = await (await chat(post({ text: '/skip' }, host), ctx(host.code))).json();
+      expect(body.social.now.videoId).toBe('aaaaaaaaaaa');
+      body = await (await chat(post({ blocked: body.social.now.key }, host), ctx(host.code))).json();
+      expect(body.social.now).toBeNull();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+});
