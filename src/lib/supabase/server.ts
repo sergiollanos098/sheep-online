@@ -1,16 +1,17 @@
 import 'server-only';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { supabaseUrl } from './url';
 
 let client: SupabaseClient | null = null;
 
 export function supabaseConfigured(): boolean {
-  return !!(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  return !!(supabaseUrl() && process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 /** Cliente con la service_role key: solo para rutas de API, nunca en el navegador. */
 export function supabaseAdmin(): SupabaseClient {
   if (!supabaseConfigured()) throw new Error('Faltan NEXT_PUBLIC_SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY');
-  client ??= createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+  client ??= createClient(supabaseUrl()!, process.env.SUPABASE_SERVICE_ROLE_KEY!.trim(), {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   return client;
@@ -20,12 +21,13 @@ export function supabaseAdmin(): SupabaseClient {
 export async function broadcastVersion(code: string, version: number): Promise<void> {
   if (!supabaseConfigured()) return;
   try {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/realtime/v1/api/broadcast`, {
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY!.trim();
+    const res = await fetch(`${supabaseUrl()}/realtime/v1/api/broadcast`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        apikey: process.env.SUPABASE_SERVICE_ROLE_KEY!,
-        Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY!}`,
+        apikey: key,
+        Authorization: `Bearer ${key}`,
       },
       body: JSON.stringify({ messages: [{ topic: `room:${code}`, event: 'version', payload: { version } }] }),
     });

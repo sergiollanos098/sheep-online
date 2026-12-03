@@ -9,7 +9,7 @@ Donde pone `<...>` va un valor que copias de tu panel; no hay ninguno inventado 
    - Region: **South America (São Paulo)**.
    - Apunta la contraseña de la base de datos en un sitio seguro (la app no la usa, pero Supabase te la pide).
 2. Cuando el proyecto esté listo: menú izquierdo → **SQL Editor** → **New query**.
-   Pega el contenido completo de `supabase/migrations/001_rooms.sql` y pulsa **Run**. Debe decir *Success. No rows returned*.
+   Pega el contenido completo de `supabase/migrations/001_rooms.sql` y pulsa **Run**. Debe decir *Success. No rows returned*. (Incluye los permisos para el servidor; si creaste la tabla con una versión anterior del archivo, ejecuta también `002_grants.sql`.)
 3. Comprueba en **Table Editor** que existe la tabla `rooms` y que aparece con RLS activado (candado). Sin políticas: así solo el servidor puede leerla.
 4. **Realtime:** en **Project Settings → Realtime**, deja activada la opción que permite canales públicos
    (*Allow public access* o similar). El juego usa un canal Broadcast público por sala que solo transmite el número de versión, nunca cartas.
@@ -82,6 +82,8 @@ Sin `.env.local` la app también funciona en local con un almacén en memoria (�
 | --- | --- |
 | «El servidor no tiene configurado Supabase» | Faltan variables en Vercel o no hiciste Redeploy tras añadirlas. |
 | «Supabase: relation "rooms" does not exist» | No ejecutaste `001_rooms.sql` en el SQL Editor. |
+| «Supabase: permission denied for table rooms» (error 500 al crear sala) | Tu proyecto no da permisos automáticamente a tablas nuevas. Ejecuta `supabase/migrations/002_grants.sql` en el SQL Editor. |
+| Error 500 y en `NEXT_PUBLIC_SUPABASE_URL` pusiste `…/rest/v1/` | Usa solo la URL base `https://xxxx.supabase.co` (el código ya ignora la ruta extra, pero mejor corregirla). |
 | 🟡 en vez de 🟢 junto al código | El canal Realtime no conecta: revisa `NEXT_PUBLIC_SUPABASE_ANON_KEY` y que Realtime permita canales públicos. El juego sigue funcionando (consulta cada 5 s). |
 | La sala no existe al volver días después | El Cron borra salas con más de 24 h sin actividad, o Supabase pausó el proyecto (plan gratuito): reactívalo desde su panel. |
 
