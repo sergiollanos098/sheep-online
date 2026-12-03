@@ -57,6 +57,9 @@ function loadYouTube(): Promise<YTNamespace> {
 const YT_ENDED = 0;
 const YT_PLAYING = 1;
 const YT_PAUSED = 2;
+const YT_BUFFERING = 3;
+const YT_UNSTARTED = -1;
+const YT_CUED = 5;
 /** Errores en los que el dueño del vídeo impide insertarlo: es del vídeo, no del navegador. */
 const OWNER_BLOCKED = new Set([101, 150]);
 const RESYNC_DRIFT_S = 4;
@@ -114,13 +117,32 @@ function YouTubeBox({
   trackRef.current = track;
   const cbs = useRef({ onEnded, onBlocked });
   cbs.current = { onEnded, onBlocked };
+  const audio = useRef({ volume, muted });
+  audio.current = { volume, muted };
   const loadedKey = useRef(track.key);
-  const [blocked, setBlocked] = useState(false);
+  const [needsTap, setNeedsTap] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [progress, setProgress] = useState({ cur: 0, dur: 0 });
 
   /** Segundo en el que debería ir la canción según el servidor. */
   const expected = () => Math.max(0, (Date.now() + clockOffset - trackRef.current.startedAt) / 1000);
+
+  /**
+   * Los navegadores no dejan sonar un vídeo hasta que la persona interactúa con la página.
+   * Por eso el vídeo arranca siempre en silencio (eso sí está permitido) y se le da sonido
+   * en cuanto la página tiene un clic o una tecla.
+   */
+  const applyAudio = () => {
+    const p = player.current;
+    if (!ready.current || !p) return;
+    const activated = navigator.userActivation ? navigator.userActivation.hasBeenActive : true;
+    p.setVolume(Math.round(audio.current.volume * 100));
+    if (audio.current.muted || !activated) p.mute();
+    else p.unMute();
+    setNeedsTap(!audio.current.muted && !activated);
+    const state = p.getPlayerState();
+    if (state !== YT_PLAYING && state !== YT_ENDED && state !== YT_BUFFERING) p.playVideo();
+  };
 
   // Crea el reproductor una vez.
   useEffect(() => {
@@ -135,21 +157,17 @@ function YouTubeBox({
         height: '100%',
         videoId: track.videoId,
         // Sin controles: la reproducción es común a la sala (nadie pausa ni adelanta por su cuenta).
-        playerVars: { autoplay: 1, start: start < 3 ? 0 : Math.floor(start), controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
+        // mute: 1 garantiza que el autoplay funcione; el sonido se activa en applyAudio.
+        playerVars: { autoplay: 1, mute: 1, start: start < 3 ? 0 : Math.floor(start), controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
         events: {
-          onReady: (e) => {
+          onReady: () => {
             ready.current = true;
-            e.target.setVolume(Math.round(volume * 100));
-            if (muted) e.target.mute();
+            applyAudio();
           },
           onStateChange: (e) => {
-            if (e.data === YT_PLAYING) {
-              setBlocked(false);
-              setFailed(null);
-            }
+            if (e.data === YT_PLAYING) setFailed(null);
             if (e.data === YT_ENDED) cbs.current.onEnded(loadedKey.current);
           },
-          onAutoplayBlocked: () => setBlocked(true),
           onError: (e) => {
             if (OWNER_BLOCKED.has(e.data)) {
               setFailed('El dueño de este vídeo no permite reproducirlo fuera de YouTube. Saltando…');
@@ -159,8 +177,14 @@ function YouTubeBox({
         },
       });
     });
+    // El primer clic o tecla en cualquier parte de la página activa el sonido.
+    const onGesture = () => setTimeout(applyAudio, 0);
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
     return () => {
       cancelled = true;
+      window.removeEventListener('pointerdown', onGesture, true);
+      window.removeEventListener('keydown', onGesture, true);
       player.current?.destroy();
       player.current = null;
       ready.current = false;
@@ -175,18 +199,17 @@ function YouTubeBox({
     setFailed(null);
     setProgress({ cur: 0, dur: 0 });
     const start = expected();
-    if (ready.current) player.current?.loadVideoById({ videoId: track.videoId, startSeconds: start < 3 ? 0 : Math.floor(start) });
+    if (ready.current) {
+      player.current?.loadVideoById({ videoId: track.videoId, startSeconds: start < 3 ? 0 : Math.floor(start) });
+      applyAudio();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track.key]);
 
-  useEffect(() => {
-    if (!ready.current || !player.current) return;
-    player.current.setVolume(Math.round(volume * 100));
-    if (muted) player.current.mute();
-    else player.current.unMute();
-  }, [volume, muted]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => applyAudio(), [volume, muted]);
 
-  // Progreso y resincronización: si alguien se desfasa (pausa, pestaña dormida), vuelve al punto común.
+  // Progreso, reanudación y resincronización: si alguien se desfasa (pausa, pestaña dormida), vuelve al punto común.
   useEffect(() => {
     const t = setInterval(() => {
       const p = player.current;
@@ -195,14 +218,14 @@ function YouTubeBox({
       const dur = p.getDuration() || 0;
       setProgress({ cur, dur });
       const state = p.getPlayerState();
-      if (state !== YT_PLAYING && state !== YT_PAUSED) return;
+      if (state === YT_PAUSED || state === YT_UNSTARTED || state === YT_CUED) p.playVideo();
+      if (state !== YT_PLAYING) return;
       const want = expected();
       if (dur && want < dur - 2 && Math.abs(cur - want) > RESYNC_DRIFT_S) p.seekTo(want, true);
-      if (state === YT_PAUSED && !blocked) p.playVideo();
     }, 1000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blocked]);
+  }, []);
 
   const pct = progress.dur ? Math.min(100, (progress.cur / progress.dur) * 100) : 0;
   return (
@@ -210,6 +233,14 @@ function YouTubeBox({
       {/* Reproductor oficial al tamaño mínimo que permite YouTube (200×200); no se puede ocultar ni separar el audio. */}
       <div className="relative mx-auto h-[200px] w-[200px] overflow-hidden rounded-lg bg-black">
         <div ref={host} className="absolute inset-0" />
+        {needsTap && (
+          <button
+            onClick={applyAudio}
+            className="absolute inset-x-2 bottom-2 animate-pop rounded-full bg-lime-500 px-3 py-1.5 text-xs font-black text-white shadow-lg hover:bg-lime-400"
+          >
+            🔈 Pulsa para escuchar
+          </button>
+        )}
       </div>
       <div className="mt-2 flex items-center gap-2 text-[10px] tabular-nums text-white/70">
         <span>{fmt(progress.cur)}</span>
@@ -218,7 +249,6 @@ function YouTubeBox({
         </div>
         <span>{fmt(progress.dur)}</span>
       </div>
-      {blocked && <p className="mt-1 text-[11px] text-amber-200">Tu navegador bloqueó el sonido automático: pulsa sobre el vídeo para unirte.</p>}
       {failed && <p className="mt-1 text-[11px] text-red-300">{failed}</p>}
     </div>
   );
