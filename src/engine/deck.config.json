@@ -1,0 +1,51 @@
+{
+  "$comment": "Valores por defecto del mazo. NO son el reparto oficial: ajústalos tras cada partida de prueba o contando un mazo físico.",
+  "handSize": 5,
+  "fieldSize": 3,
+  "flockSize": 3,
+  "wildFlockSize": 5,
+  "buyCost": 2,
+  "exposeRemovalCost": 2,
+  "restockDraw": 5,
+  "draw2Count": 2,
+  "take2Count": 2,
+  "minPlayers": 2,
+  "maxPlayers": 6,
+  "responseWindowMs": 6000,
+  "choiceWindowMs": 45000,
+  "autoPassIfNoCancel": false,
+  "useGolden": false,
+  "goldenCount": 3,
+  "sheepCopies": 9,
+  "flocksToWin": { "2": 5, "3": 5, "4": 4, "5": 3, "6": 3 },
+  "sheepTypes": [
+    { "id": "dino", "name": "Oveja Dinosaurio", "color": "#4caf50" },
+    { "id": "pirate", "name": "Oveja Pirata", "color": "#8d5524" },
+    { "id": "astro", "name": "Oveja Astronauta", "color": "#5c6bc0" },
+    { "id": "dad", "name": "Oveja Papá", "color": "#ff9800" },
+    { "id": "ninja", "name": "Oveja Ninja", "color": "#37474f" },
+    { "id": "vampire", "name": "Oveja Vampiro", "color": "#8e24aa" },
+    { "id": "robot", "name": "Oveja Robot", "color": "#00acc1" },
+    { "id": "chef", "name": "Oveja Chef", "color": "#e91e63" }
+  ],
+  "actions": {
+    "cancel": 9,
+    "expose": 8,
+    "steal": 7,
+    "draw2": 7,
+    "take2": 6,
+    "request": 6,
+    "dig": 6,
+    "raid": 6,
+    "snatch": 5,
+    "restock": 4
+  },
+  "attacks": [
+    { "id": "wolf", "predator": "Lobo", "effect": "passLeft" },
+    { "id": "fox", "predator": "Zorro", "effect": "passRight" },
+    { "id": "eagle", "predator": "Águila", "effect": "discardOne" },
+    { "id": "bear", "predator": "Oso", "effect": "drawOne" },
+    { "id": "puma", "predator": "Puma", "effect": "refreshField" },
+    { "id": "coyote", "predator": "Coyote", "effect": "mostDiscardTwo" }
+  ]
+}

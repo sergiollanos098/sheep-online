@@ -1,0 +1,54 @@
+# Decisiones de interpretación
+
+Cuando la spec es ambigua se elige la interpretación más simple y se anota aquí.
+
+## Nombres propios (regla 4)
+
+El producto se llama **Rebaño Disfrazado** y no usa nombres, textos ni arte del juego original. Equivalencias con la spec:
+
+| Spec (original) | Nombre en el juego | Id interno |
+| --- | --- | --- |
+| Nice Try | ¡Ni hablar! | `cancel` |
+| Expose | Delatar | `expose` |
+| Steal | Birlar | `steal` |
+| Draw 2 | Roba 2 | `draw2` |
+| Take 2 | Cosecha | `take2` |
+| Gimme | Pásamela | `request` |
+| Dig | Escarbar | `dig` |
+| Yank | Arrastre | `raid` |
+| Double Yank | Doble Arrastre | intención `doubleYank` |
+| Yoink | Tirón | `snatch` |
+| Restock | Renovar | `restock` |
+| Ataque | Depredador (Lobo, Zorro, Águila, Oso, Puma, Coyote) | `attack` |
+
+Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas) están en `src/engine/deck.config.json`, que `src/engine/config.ts` lee.
+
+## Reglas
+
+1. **Elecciones de Renovar y Pásamela.** El modo de Pásamela (nombrar carta o dejar elegir) y su objetivo se eligen al jugarla, para que los rivales sepan qué están cancelando. Renovar se elige (mano o Campo) cuando se resuelve, con `answerChoice`.
+2. **Renovar «mano» termina el turno sin el robo normal de fin de turno.** Las 5 cartas robadas sustituyen al robo final.
+3. **Quién puede responder con ¡Ni hablar!** A la Acción original puede responder cualquier jugador salvo quien la jugó. Tras cada cancelación puede responder cualquiera salvo quien jugó la última (incluido el autor original). Cada cancelación reinicia el plazo y la lista de quienes pasaron. Quien ya pasó en la ventana actual no puede cancelar en ella.
+4. **Resolución de la pila.** Número impar de cancelaciones: la Acción se cancela. Par: se resuelve. Todas las cartas jugadas van al descarte (Delatar resuelto se queda sobre el rebaño).
+5. **Objetivos que dejan de ser válidos** al resolverse (p. ej., el rival se quedó sin cartas porque gastó la última en cancelar): la Acción no tiene efecto y va al descarte.
+6. **Rebaño comodín: «máximo uno en juego»** se interpreta como uno por jugador. Solo admite ovejas normales (no Doradas). Su tipo es `wild`: no puedes llevarte con Arrastre un comodín si ya tienes uno.
+7. **Tirón** puede usarse sobre cualquier rebaño completo, incluso propio. La carta de arriba es la última añadida. Si el rebaño estaba delatado, el Delatar va al descarte.
+8. **Izquierda = siguiente jugador** en el orden de turno (sentido horario); derecha = el anterior.
+9. **Pases y descartes de depredador** son simultáneos: todos eligen y luego se mueven las cartas a la vez (nadie pasa la carta que acaba de recibir). Quien no tiene cartas no elige, pero recibe.
+10. **Coyote («quien tenga más cartas»)**: si hay empate, descartan 2 todos los empatados, cada uno elige cuáles.
+11. **Plazo para elegir.** Las elecciones (pases, descartes, Pásamela, Renovar) tienen un plazo (`choiceWindowMs`, 45 s) para que un jugador desconectado no bloquee la partida; al vencer se elige al azar.
+12. **Comprobación de victoria** tras cada paso resuelto, para todos los jugadores, empezando por el jugador en turno y siguiendo el orden de turno. Puede ganar alguien fuera de su turno (p. ej., al recibir un pase).
+13. **Jugador inicial** al azar con el RNG del servidor.
+14. **Mazo vacío.** Se baraja el descarte. Si el descarte está vacío **o solo contiene depredadores**, el robo no ocurre (esto último evita un bucle infinito de depredador → reemplazo → depredador).
+15. **El depredador va al descarte** después de aplicar su efecto y antes del robo de reemplazo.
+16. **Comprar** con 2 Ovejas Doradas iguales está permitido (son cartas iguales).
+17. **Pedir con Pásamela** no puede nombrar depredadores (nunca están en una mano).
+
+## Técnica
+
+1. **`awaitingChoice`** se generaliza respecto a la spec: `{ kind, playerIds, answers, count, context, deadline }`, porque los depredadores piden elegir a varios jugadores a la vez.
+2. **Log con visibilidad.** Cada entrada puede llevar `only: playerId[]`; `viewFor` filtra las privadas (qué carta robaste, qué te pasaron).
+3. **Tiempo como parámetro.** `applyIntent(state, playerId, intent, now)` recibe la hora para ser puro; `tick(state, now)` resuelve ventanas vencidas de forma perezosa.
+4. **Cola de tareas interna** (`state.queue`): robos, depredadores, reposición del Campo y fin de turno se procesan en orden y se pausan cuando hace falta una respuesta o una elección.
+5. **`version` del cliente** en `POST /intent` es informativa: el servidor siempre valida la intención contra el estado más reciente.
+6. **Modo sin Supabase (solo desarrollo).** Si faltan las variables de Supabase, las rutas de API usan un almacén en memoria y el cliente consulta `/view` cada segundo. En Vercel siempre hace falta Supabase.
+7. **Ventana de respuesta en modo local (hot seat):** sin plazo práctico y con `autoPassIfNoCancel`, para no pasar el dispositivo a quien no puede cancelar.
