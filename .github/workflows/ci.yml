@@ -1,0 +1,29 @@
+# CI: comprueba tipos, pruebas y build en cada push y pull request.
+# El despliegue lo hace Vercel con su integración de Git (no hace falta ningún token aquí).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tipos
+        run: npm run typecheck
+      - name: Pruebas (motor, API y 1.000 partidas simuladas)
+        run: npm test
+      - name: Build
+        run: npm run build

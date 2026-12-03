@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "vercel-build": "vitest run && next build",
     "start": "next start",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -26,5 +27,8 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -68,6 +68,20 @@ Sin `.env.local` la app también funciona en local con un almacén en memoria (�
 
 > Si cambias variables de entorno después del primer despliegue, haz **Redeploy** para que se apliquen (las `NEXT_PUBLIC_` se incrustan al compilar).
 
+## Pipeline: push → pruebas → despliegue
+
+No hace falta configurar nada más que la importación del paso 4:
+
+| Qué haces | Qué pasa |
+| --- | --- |
+| `git push` a `main` | GitHub Actions (`.github/workflows/ci.yml`) pasa tipos, pruebas y build, y muestra ✅/❌ en GitHub. A la vez, Vercel ejecuta `npm run vercel-build` (**pruebas + build**) y, si todo pasa, publica en producción. |
+| `git push` a otra rama | Igual, pero Vercel crea una **URL de vista previa** y no toca producción. |
+| Una prueba falla | El build de Vercel falla y **no se publica**: producción sigue con la última versión buena. |
+
+- Las pruebas nunca tocan tu base de datos: `src/test/setup.ts` quita las claves de Supabase y usan un almacén en memoria.
+- Para ver un despliegue: Vercel → tu proyecto → **Deployments** (cada uno muestra el commit y su log).
+- Para volver atrás: en **Deployments**, elige uno anterior → **⋯ → Promote to Production** (o Instant Rollback).
+
 ## 5. Prueba final (criterio de la Fase 5)
 
 1. Abre la URL pública de Vercel en **tres dispositivos distintos** (p. ej. PC, móvil y portátil).
