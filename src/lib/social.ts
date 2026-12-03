@@ -11,6 +11,11 @@ export type StationId = keyof typeof STATIONS;
 
 export type Track =
   | { kind: 'yt'; key: string; videoId: string; title?: string; by: string; byName: string }
+  /**
+   * Lista o mix de YouTube: la reproduce el propio reproductor oficial; la sala solo sincroniza
+   * en qué canción va (`index`, desde 0). `count` lo informa el primer reproductor que la carga.
+   */
+  | { kind: 'ytlist'; key: string; listId: string; index: number; count?: number; title?: string; by: string; byName: string }
   | { kind: 'radio'; key: string; station: StationId; by: string; byName: string };
 
 export type NowPlaying = Track & { startedAt: number };
@@ -56,6 +61,7 @@ export const DJ_NAME = 'DJ Oveja 🎧';
 export const CHAT_MAX_LEN = 200;
 export const CHAT_KEEP = 60;
 export const QUEUE_MAX = 20;
+export const MIN_PLAY_MS = 5000;
 const RATE_WINDOW_MS = 5000;
 const RATE_MAX = 5;
 
@@ -63,10 +69,22 @@ export function emptySocial(): Social {
   return { seq: 0, chat: [], now: null, queue: [] };
 }
 
-/** Extrae el id de un vídeo de YouTube de un enlace (watch, youtu.be, shorts, embed, music) o de un id suelto. */
-export function parseYouTubeId(input: string): string | null {
+export interface YouTubeRef {
+  videoId?: string;
+  listId?: string;
+  /** Posición en la lista (desde 0), si el enlace la indica. */
+  index?: number;
+}
+
+const VIDEO_RE = /^[A-Za-z0-9_-]{11}$/;
+const LIST_RE = /^[A-Za-z0-9_-]{10,64}$/;
+/** Listas personales que solo ve su dueño (Ver más tarde, Me gusta). */
+const PRIVATE_LISTS = new Set(['WL', 'LL', 'LM']);
+
+/** Interpreta un enlace de YouTube: vídeo (watch, youtu.be, shorts, embed, music), lista o mix, o un id suelto. */
+export function parseYouTube(input: string): YouTubeRef | null {
   const s = input.trim();
-  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  if (VIDEO_RE.test(s)) return { videoId: s };
   let url: URL;
   try {
     url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
@@ -74,26 +92,43 @@ export function parseYouTubeId(input: string): string | null {
     return null;
   }
   const host = url.hostname.replace(/^(www\.|m\.|music\.)/, '');
-  let id: string | null = null;
-  if (host === 'youtu.be') id = url.pathname.slice(1).split('/')[0];
+  let videoId: string | null = null;
+  if (host === 'youtu.be') videoId = url.pathname.slice(1).split('/')[0];
   else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
-    if (url.pathname === '/watch') id = url.searchParams.get('v');
+    if (url.pathname === '/watch') videoId = url.searchParams.get('v');
     else {
       const m = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?#]+)/);
-      id = m ? m[1] : null;
+      videoId = m && m[1] !== 'videoseries' ? m[1] : null;
     }
+  } else return null;
+  const list = url.searchParams.get('list');
+  const listId = list && LIST_RE.test(list) && !PRIVATE_LISTS.has(list) ? list : undefined;
+  const ref: YouTubeRef = {};
+  if (videoId && VIDEO_RE.test(videoId)) ref.videoId = videoId;
+  if (listId) {
+    ref.listId = listId;
+    const idx = Number(url.searchParams.get('index'));
+    if (Number.isInteger(idx) && idx >= 1) ref.index = idx - 1;
   }
-  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  return ref.videoId || ref.listId ? ref : null;
 }
+
+/** Solo el id de vídeo (compatibilidad). */
+export function parseYouTubeId(input: string): string | null {
+  return parseYouTube(input)?.videoId ?? null;
+}
+
+export const isMix = (listId: string) => listId.startsWith('RD');
 
 export interface Who {
   id: string;
   name: string;
 }
 
-/** Datos externos opcionales que el servidor puede aportar (título del vídeo, o que no existe). */
+/** Datos externos opcionales que el servidor puede aportar (título del vídeo/lista, o que no existe). */
 export interface PlayMeta {
   title?: string;
+  listTitle?: string;
   /** Motivo por el que el vídeo no se puede poner (no existe, no permite insertarse...). */
   rejected?: string;
   /** Jugadores que pueden votar (para saltar/apagar por mayoría). Por defecto 1. */
@@ -104,9 +139,10 @@ export type ChatResult = { ok: true; social: Social } | { ok: false; error: stri
 
 const HELP = [
   'Comandos del DJ:',
-  '• /play <enlace de YouTube> — pone una canción (o la añade a la cola)',
+  '• /play <enlace de YouTube> — pone una canción, una lista o un mix (o lo añade a la cola)',
   `• /radio ${Object.keys(STATIONS).join(' | ')} — música original de la casa`,
   '• /skip — votar para saltar la canción (quien la pidió la salta directamente)',
+  '• /skip todo — saltar la lista entera (solo quien la pidió)',
   '• /stop — votar para apagar la música',
   '• /cola — ver qué viene después',
   'El volumen es solo tuyo: usa la barra del reproductor.',
@@ -124,22 +160,65 @@ function dj(s: Social, now: number, text: string, only?: string) {
 
 export function trackLabel(t: Track): string {
   if (t.kind === 'radio') return `${STATIONS[t.station].icon} Radio ${STATIONS[t.station].name}`;
+  if (t.kind === 'ytlist') {
+    const name = t.title ?? (isMix(t.listId) ? 'Mix de YouTube' : 'Lista de YouTube');
+    return `📃 ${name} (${t.index + 1}/${t.count ?? '?'})`;
+  }
   return `▶️ ${t.title ?? 'vídeo de YouTube'}`;
 }
 
-function startNext(s: Social, now: number): void {
+const clone = (s: Social): Social => JSON.parse(JSON.stringify(s)) as Social;
+
+function resetVotes(s: Social) {
   s.skipVotes = [];
   s.stopVotes = [];
+}
+
+function startNext(s: Social, now: number): void {
+  resetVotes(s);
   const next = s.queue.shift() ?? null;
   s.now = next ? { ...next, startedAt: now } : null;
   if (s.now) dj(s, now, `🎶 Ahora suena: ${trackLabel(s.now)} (pedida por ${s.now.byName})`);
   else dj(s, now, '🔇 Se acabó la cola. Pide otra con /play o /radio.');
 }
 
-/** ¿Es un comando para el DJ que requiere buscar datos del vídeo? Devuelve el id. */
-export function playCommandVideo(text: string): string | null {
+/** Siguiente canción: dentro de la lista si quedan, si no el siguiente elemento de la cola. */
+function advance(s: Social, now: number): void {
+  const cur = s.now;
+  if (cur?.kind === 'ytlist' && (cur.count === undefined || cur.index + 1 < cur.count)) {
+    resetVotes(s);
+    s.now = { ...cur, index: cur.index + 1, startedAt: now };
+    return;
+  }
+  startNext(s, now);
+}
+
+/** ¿Es un /play que requiere buscar datos en YouTube? Devuelve lo que hay que consultar. */
+export function playCommandRef(text: string): YouTubeRef | null {
   const m = text.trim().match(/^\/(?:play|p|poner)\s+(.+)$/i);
-  return m ? parseYouTubeId(m[1]) : null;
+  return m ? parseYouTube(m[1]) : null;
+}
+
+/** Compatibilidad: id de vídeo de un /play. */
+export function playCommandVideo(text: string): string | null {
+  return playCommandRef(text)?.videoId ?? null;
+}
+
+/** Pone un elemento a sonar o lo añade a la cola. Devuelve false si la cola está llena. */
+function enqueue(s: Social, track: Track, now: number, who: Who): boolean {
+  if (!s.now || s.now.kind === 'radio') {
+    s.now = { ...track, startedAt: now };
+    resetVotes(s);
+    dj(s, now, `🎶 Ahora suena: ${trackLabel(track)} (pedida por ${who.name})`);
+    return true;
+  }
+  if (s.queue.length >= QUEUE_MAX) {
+    dj(s, now, `La cola está llena (${QUEUE_MAX}). Espera un poco.`, who.id);
+    return false;
+  }
+  s.queue.push(track);
+  dj(s, now, `➕ En cola (#${s.queue.length}): ${trackLabel(track)}`);
+  return true;
 }
 
 /** Aplica un mensaje (o comando) de un jugador. Inmutable. */
@@ -148,7 +227,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
   const text = raw.replace(/\s+/g, ' ').trim();
   if (!text) return { ok: false, error: 'Mensaje vacío.' };
   if (text.length > CHAT_MAX_LEN) return { ok: false, error: `Máximo ${CHAT_MAX_LEN} caracteres.` };
-  const s: Social = prev ? (JSON.parse(JSON.stringify(prev)) as Social) : emptySocial();
+  const s: Social = prev ? clone(prev) : emptySocial();
   const recent = s.chat.filter((m) => m.by === who.id && now - m.at < RATE_WINDOW_MS).length;
   if (recent >= RATE_MAX) return { ok: false, error: 'Más despacio, que el DJ no da abasto 🐑' };
 
@@ -165,30 +244,28 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
     case 'p':
     case 'poner': {
       if (!arg) {
-        dj(s, now, 'Pásame un enlace de YouTube: /play https://youtu.be/…', who.id);
+        dj(s, now, 'Pásame un enlace de YouTube (canción, lista o mix): /play https://youtu.be/…', who.id);
         break;
       }
-      const videoId = parseYouTubeId(arg);
-      if (!videoId) {
-        dj(s, now, 'No reconozco ese enlace. Solo acepto vídeos de YouTube.', who.id);
+      const ref = parseYouTube(arg);
+      if (!ref) {
+        dj(s, now, 'No reconozco ese enlace. Solo acepto vídeos, listas o mixes de YouTube.', who.id);
         break;
       }
       if (meta.rejected) {
         dj(s, now, meta.rejected, who.id);
         break;
       }
-      const track: Track = { kind: 'yt', key: `t${s.seq + 1}`, videoId, title: meta.title?.slice(0, 120), by: who.id, byName: who.name };
       push(s, { at: now, by: who.id, name: who.name, text });
-      if (!s.now || s.now.kind === 'radio') {
-        s.now = { ...track, startedAt: now };
-        s.skipVotes = [];
-        dj(s, now, `🎶 Ahora suena: ${trackLabel(track)} (pedida por ${who.name})`);
-      } else if (s.queue.length >= QUEUE_MAX) {
-        dj(s, now, `La cola está llena (${QUEUE_MAX}). Espera un poco.`, who.id);
-      } else {
-        s.queue.push(track);
-        dj(s, now, `➕ En cola (#${s.queue.length}): ${trackLabel(track)}`);
-      }
+      const base = { by: who.id, byName: who.name };
+      const tracks: Track[] = [];
+      if (ref.listId) {
+        // Un mix que empieza en una canción: primero esa canción y después el mix.
+        if (ref.videoId && ref.index === undefined && isMix(ref.listId))
+          tracks.push({ kind: 'yt', key: `t${s.seq}a`, videoId: ref.videoId, title: meta.title?.slice(0, 120), ...base });
+        tracks.push({ kind: 'ytlist', key: `t${s.seq}b`, listId: ref.listId, index: ref.index ?? 0, title: meta.listTitle?.slice(0, 120), ...base });
+      } else tracks.push({ kind: 'yt', key: `t${s.seq}`, videoId: ref.videoId!, title: meta.title?.slice(0, 120), ...base });
+      for (const t of tracks) if (!enqueue(s, t, now, who)) break;
       break;
     }
     case 'radio': {
@@ -199,7 +276,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
       }
       push(s, { at: now, by: who.id, name: who.name, text });
       s.now = { kind: 'radio', key: `t${s.seq + 1}`, station: st, by: who.id, byName: who.name, startedAt: now };
-      s.skipVotes = [];
+      resetVotes(s);
       dj(s, now, `📻 ${STATIONS[st].icon} Radio ${STATIONS[st].name}: ${STATIONS[st].text}.`);
       break;
     }
@@ -210,10 +287,24 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
         dj(s, now, 'No suena nada ahora mismo.', who.id);
         break;
       }
+      const whole = /^(todo|toda|lista|all)$/i.test(arg);
+      if (whole && s.now.kind !== 'ytlist') {
+        dj(s, now, '/skip todo es para listas y mixes. Usa /skip.', who.id);
+        break;
+      }
+      if (whole && s.now.by !== who.id) {
+        dj(s, now, `Solo ${s.now.byName} puede saltar la lista entera. Usa /skip para votar la canción.`, who.id);
+        break;
+      }
       push(s, { at: now, by: who.id, name: who.name, text });
+      if (whole) {
+        dj(s, now, `⏭ ${who.name} saltó su lista entera.`);
+        startNext(s, now);
+        break;
+      }
       if (s.now.by === who.id) {
         dj(s, now, `⏭ ${who.name} saltó su propia canción.`);
-        startNext(s, now);
+        advance(s, now);
         break;
       }
       const votes = new Set(s.skipVotes ?? []).add(who.id);
@@ -221,7 +312,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
       s.skipVotes = [...votes];
       if (votes.size >= need) {
         dj(s, now, `⏭ Votación superada (${votes.size}/${need}): ¡siguiente!`);
-        startNext(s, now);
+        advance(s, now);
       } else dj(s, now, `🗳️ ${who.name} vota saltar (${votes.size}/${need}). Escribe /skip para apoyar.`);
       break;
     }
@@ -238,8 +329,7 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
       if (votes.size >= need) {
         s.now = null;
         s.queue = [];
-        s.skipVotes = [];
-        s.stopVotes = [];
+        resetVotes(s);
         dj(s, now, `🔇 Votación superada (${votes.size}/${need}): música apagada.`);
       } else dj(s, now, `🗳️ ${who.name} vota apagar la música (${votes.size}/${need}). Escribe /stop para apoyar.`);
       break;
@@ -264,29 +354,60 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
   return { ok: true, social: s };
 }
 
-export const MIN_PLAY_MS = 5000;
+/** Posición que informa un reproductor dentro de una lista. */
+export interface ListPos {
+  index: number;
+  /** Era la última canción de la lista. */
+  last?: boolean;
+}
+
+const isYouTube = (t: NowPlaying | null): t is Extract<NowPlaying, { kind: 'yt' | 'ytlist' }> => !!t && (t.kind === 'yt' || t.kind === 'ytlist');
 
 /**
- * Un cliente avisa de que terminó la canción `key`. Solo avanza si sigue siendo la actual (evita saltos dobles)
- * y si lleva al menos unos segundos sonando (un reproductor que falla al cargar no debe saltarla para todos).
+ * Un cliente avisa de que terminó la canción `key` (en una lista, la de posición `pos.index`).
+ * Solo avanza si sigue siendo la actual (evita saltos dobles cuando avisan todos) y si lleva
+ * unos segundos sonando (un reproductor que falla al cargar no debe saltarla para todos).
  */
-export function trackEnded(prev: Social | undefined, key: string, now: number): Social | null {
-  if (!prev?.now || prev.now.key !== key || prev.now.kind !== 'yt') return null;
-  if (now - prev.now.startedAt < MIN_PLAY_MS) return null;
-  const s = JSON.parse(JSON.stringify(prev)) as Social;
-  startNext(s, now);
+export function trackEnded(prev: Social | undefined, key: string, now: number, pos?: ListPos): Social | null {
+  const cur = prev?.now ?? null;
+  if (!prev || !isYouTube(cur) || cur.key !== key) return null;
+  if (now - cur.startedAt < MIN_PLAY_MS) return null;
+  const s = clone(prev);
+  if (cur.kind === 'ytlist') {
+    if (!pos || pos.index !== cur.index) return null;
+    if (pos.last) startNext(s, now);
+    else advance(s, now);
+  } else startNext(s, now);
   return s;
 }
 
 /**
  * Un reproductor informa de que el dueño del vídeo bloquea su reproducción fuera de YouTube (errores 101/150).
- * Es una propiedad del vídeo, no del navegador, así que se salta para todos.
+ * Es una propiedad del vídeo, no del navegador, así que se salta para todos (en una lista, solo esa canción).
  */
-export function trackUnplayable(prev: Social | undefined, key: string, now: number): Social | null {
-  if (!prev?.now || prev.now.key !== key || prev.now.kind !== 'yt') return null;
-  const s = JSON.parse(JSON.stringify(prev)) as Social;
-  dj(s, now, `⚠️ ${trackLabel(s.now!)} no se puede reproducir aquí: su dueño bloquea la reproducción fuera de YouTube. Saltando…`);
-  startNext(s, now);
+export function trackUnplayable(prev: Social | undefined, key: string, now: number, index?: number): Social | null {
+  const cur = prev?.now ?? null;
+  if (!prev || !isYouTube(cur) || cur.key !== key) return null;
+  if (cur.kind === 'ytlist' && index !== cur.index) return null;
+  const s = clone(prev);
+  if (cur.kind === 'ytlist') {
+    dj(s, now, `⚠️ La canción ${cur.index + 1} de la lista no se puede reproducir fuera de YouTube. Saltando…`);
+    advance(s, now);
+  } else {
+    dj(s, now, `⚠️ ${trackLabel(cur)} no se puede reproducir aquí: su dueño bloquea la reproducción fuera de YouTube. Saltando…`);
+    startNext(s, now);
+  }
+  return s;
+}
+
+/** El primer reproductor que carga una lista informa de cuántas canciones tiene. */
+export function listInfo(prev: Social | undefined, key: string, count: number, now: number): Social | null {
+  const cur = prev?.now ?? null;
+  if (!prev || cur?.kind !== 'ytlist' || cur.key !== key || cur.count !== undefined) return null;
+  if (!Number.isInteger(count) || count < 1 || count > 5000) return null;
+  const s = clone(prev);
+  (s.now as Extract<NowPlaying, { kind: 'ytlist' }>).count = count;
+  if (cur.index >= count) startNext(s, now);
   return s;
 }
 

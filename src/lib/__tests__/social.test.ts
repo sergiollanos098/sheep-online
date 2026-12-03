@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, parseYouTubeId, socialView, trackEnded, trackUnplayable, votesNeeded, type Social } from '../social';
+import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, listInfo, parseYouTube, parseYouTubeId, socialView, trackEnded, trackUnplayable, votesNeeded, type Social } from '../social';
 
 const ana = { id: 'a', name: 'Ana' };
 const beto = { id: 'b', name: 'Beto' };
@@ -124,5 +124,56 @@ describe('Votaciones del DJ', () => {
     expect(after.now).toMatchObject({ videoId: 'aaaaaaaaaaa' });
     expect(after.chat.some((m) => m.by === DJ_ID && m.text.includes('bloquea'))).toBe(true);
     expect(trackUnplayable(after, key, 1600)).toBeNull();
+  });
+});
+
+describe('Listas y mixes', () => {
+  const PL = 'PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG';
+  it('reconoce listas, mixes y posiciones; ignora listas privadas', () => {
+    expect(parseYouTube(`https://www.youtube.com/playlist?list=${PL}`)).toEqual({ listId: PL });
+    expect(parseYouTube(`https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=${PL}&index=4`)).toEqual({ videoId: 'dQw4w9WgXcQ', listId: PL, index: 3 });
+    expect(parseYouTube('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1')).toEqual({ videoId: 'dQw4w9WgXcQ', listId: 'RDdQw4w9WgXcQ' });
+    expect(parseYouTube('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL')).toEqual({ videoId: 'dQw4w9WgXcQ' });
+    expect(parseYouTube(`https://music.youtube.com/playlist?list=${PL}`)).toEqual({ listId: PL });
+  });
+
+  it('una lista suena canción a canción y al final pasa a la cola', () => {
+    let s = ok(applyChat(undefined, ana, `/play https://www.youtube.com/playlist?list=${PL}`, 1000, { listTitle: 'Mis favoritas' }));
+    s = ok(applyChat(s, beto, '/play dQw4w9WgXcQ', 1000));
+    expect(s.now).toMatchObject({ kind: 'ytlist', listId: PL, index: 0, title: 'Mis favoritas' });
+    const key = s.now!.key;
+    s = listInfo(s, key, 2, 1500)!;
+    expect(listInfo(s, key, 9, 1600)).toBeNull(); // solo la primera vez
+    expect(trackEnded(s, key, 9000, { index: 1 })).toBeNull(); // posición equivocada
+    s = trackEnded(s, key, 9000, { index: 0 })!;
+    expect(s.now).toMatchObject({ kind: 'ytlist', index: 1, startedAt: 9000 });
+    expect(trackEnded(s, key, 9001, { index: 0 })).toBeNull(); // aviso repetido de otro cliente
+    s = trackEnded(s, key, 20_000, { index: 1, last: true })!;
+    expect(s.now).toMatchObject({ kind: 'yt', videoId: 'dQw4w9WgXcQ' });
+  });
+
+  it('un mix que empieza en una canción: primero la canción y luego el mix', () => {
+    const s = ok(applyChat(undefined, ana, '/play https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ', 1000, { title: 'Tema' }));
+    expect(s.now).toMatchObject({ kind: 'yt', videoId: 'dQw4w9WgXcQ', title: 'Tema' });
+    expect(s.queue).toMatchObject([{ kind: 'ytlist', listId: 'RDdQw4w9WgXcQ', index: 0 }]);
+  });
+
+  it('/skip avanza dentro de la lista; /skip todo solo para quien la pidió', () => {
+    let s = ok(applyChat(undefined, ana, `/play https://www.youtube.com/playlist?list=${PL}`, 1000, { voters: 2 }));
+    s = ok(applyChat(s, beto, '/play dQw4w9WgXcQ', 1000, { voters: 2 }));
+    s = ok(applyChat(s, beto, '/skip todo', 2000, { voters: 2 }));
+    expect(s.now).toMatchObject({ kind: 'ytlist', index: 0 });
+    s = ok(applyChat(s, ana, '/skip', 2000, { voters: 2 }));
+    expect(s.now).toMatchObject({ kind: 'ytlist', index: 1 });
+    s = ok(applyChat(s, ana, '/skip todo', 3000, { voters: 2 }));
+    expect(s.now).toMatchObject({ kind: 'yt' });
+  });
+
+  it('una canción bloqueada dentro de la lista solo salta esa canción', () => {
+    let s = ok(applyChat(undefined, ana, `/play https://www.youtube.com/playlist?list=${PL}`, 1000));
+    const key = s.now!.key;
+    expect(trackUnplayable(s, key, 1200, 3)).toBeNull();
+    s = trackUnplayable(s, key, 1200, 0)!;
+    expect(s.now).toMatchObject({ kind: 'ytlist', index: 1 });
   });
 });

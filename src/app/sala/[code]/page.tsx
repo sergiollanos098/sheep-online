@@ -128,11 +128,14 @@ function Room({ seat, onLostSeat, onExit }: { seat: Seat; onLostSeat: () => void
             return (e as ApiError).message;
           }
         },
-        onTrackEnded: (key: string) => {
-          api.trackEnded(seat, key).then(accept, () => refresh());
+        onTrackEnded: (key: string, pos?: { index: number; last?: boolean }) => {
+          api.trackEnded(seat, key, pos).then(accept, () => refresh());
         },
-        onTrackBlocked: (key: string) => {
-          api.trackBlocked(seat, key).then(accept, () => refresh());
+        onTrackBlocked: (key: string, index?: number) => {
+          api.trackBlocked(seat, key, index).then(accept, () => refresh());
+        },
+        onListInfo: (key: string, count: number) => {
+          api.listInfo(seat, key, count).then(accept, () => refresh());
         },
         voters: data.view.players.length,
       },

@@ -79,3 +79,10 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
 - Fin de canción: cada cliente avisa con la clave de la pista; el servidor avanza solo si sigue siendo la actual y lleva ≥5 s
   sonando. Cualquier otro error de carga se muestra solo a ese jugador y no salta la canción a los demás.
 - En `127.0.0.1` YouTube no permite el reproductor incrustado; en `localhost` y en el dominio de Vercel sí.
+- Listas y mixes de YouTube: se reproducen con el propio reproductor oficial (`loadPlaylist`), así no hace falta la API de
+  datos de YouTube (que pide clave y no admite mixes `RD…`). La sala guarda la lista como un único elemento de la cola con
+  la posición actual (`index`) y la sincroniza: el primer reproductor informa de cuántas canciones tiene; al terminar una
+  canción (o si el reproductor pasa solo a la siguiente) se avisa con la posición y el servidor solo avanza si coincide.
+  `/skip` salta una canción de la lista (por votación); `/skip todo` salta la lista entera y solo puede hacerlo quien la pidió.
+  Un enlace `watch?v=X&list=RD…` (mix que empieza en una canción) pone primero esa canción y después el mix.
+  Listas personales (WL, LL, LM) no se aceptan porque solo las ve su dueño.

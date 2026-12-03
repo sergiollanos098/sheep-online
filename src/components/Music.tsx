@@ -9,6 +9,11 @@ import { radio } from './radio';
 // ───────── API del reproductor de YouTube (mínimo necesario) ─────────
 interface YTPlayer {
   loadVideoById(o: { videoId: string; startSeconds?: number }): void;
+  loadPlaylist(o: { list: string; listType: 'playlist'; index?: number; startSeconds?: number }): void;
+  playVideoAt(index: number): void;
+  getPlaylist(): string[] | null;
+  getPlaylistIndex(): number;
+  getVideoData(): { title?: string } | undefined;
   seekTo(s: number, allowSeekAhead: boolean): void;
   playVideo(): void;
   setVolume(v: number): void;
@@ -25,7 +30,7 @@ interface YTNamespace {
     opts: {
       width?: string | number;
       height?: string | number;
-      videoId: string;
+      videoId?: string;
       playerVars?: Record<string, number | string>;
       events?: Record<string, (e: { data: number; target: YTPlayer }) => void>;
     },
@@ -95,6 +100,8 @@ function useLocalVolume() {
   };
 }
 
+type YouTubeTrack = Extract<NowPlaying, { kind: 'yt' | 'ytlist' }>;
+
 function YouTubeBox({
   track,
   clockOffset,
@@ -102,30 +109,40 @@ function YouTubeBox({
   muted,
   onEnded,
   onBlocked,
+  onListInfo,
 }: {
-  track: Extract<NowPlaying, { kind: 'yt' }>;
+  track: YouTubeTrack;
   clockOffset: number;
   volume: number;
   muted: boolean;
-  onEnded: (key: string) => void;
-  onBlocked: (key: string) => void;
+  onEnded: (key: string, pos?: { index: number; last?: boolean }) => void;
+  onBlocked: (key: string, index?: number) => void;
+  onListInfo: (key: string, count: number) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const player = useRef<YTPlayer | null>(null);
   const ready = useRef(false);
   const trackRef = useRef(track);
   trackRef.current = track;
-  const cbs = useRef({ onEnded, onBlocked });
-  cbs.current = { onEnded, onBlocked };
+  const cbs = useRef({ onEnded, onBlocked, onListInfo });
+  cbs.current = { onEnded, onBlocked, onListInfo };
   const audio = useRef({ volume, muted });
   audio.current = { volume, muted };
-  const loadedKey = useRef(track.key);
+  /** Lo que tiene cargado este reproductor (clave del elemento y, en listas, la posición). */
+  const loaded = useRef<{ key: string; index: number } | null>(null);
+  const listGuard = useRef({ reportedCount: '', advanceAt: 0, mismatch: 0 });
   const [needsTap, setNeedsTap] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [progress, setProgress] = useState({ cur: 0, dur: 0 });
+  const [itemTitle, setItemTitle] = useState<string | null>(null);
 
+  const listIndex = track.kind === 'ytlist' ? track.index : 0;
   /** Segundo en el que debería ir la canción según el servidor. */
   const expected = () => Math.max(0, (Date.now() + clockOffset - trackRef.current.startedAt) / 1000);
+  const startSec = () => {
+    const s = expected();
+    return s < 3 ? 0 : Math.floor(s);
+  };
 
   /**
    * Los navegadores no dejan sonar un vídeo hasta que la persona interactúa con la página.
@@ -144,6 +161,23 @@ function YouTubeBox({
     if (state !== YT_PLAYING && state !== YT_ENDED && state !== YT_BUFFERING) p.playVideo();
   };
 
+  /** Carga en el reproductor lo que dice la sala. */
+  const loadCurrent = () => {
+    const p = player.current;
+    const t = trackRef.current;
+    if (!ready.current || !p) return;
+    const index = t.kind === 'ytlist' ? t.index : 0;
+    loaded.current = { key: t.key, index };
+    listGuard.current.mismatch = 0;
+    setFailed(null);
+    setItemTitle(null);
+    setProgress({ cur: 0, dur: 0 });
+    p.mute();
+    if (t.kind === 'yt') p.loadVideoById({ videoId: t.videoId, startSeconds: startSec() });
+    else p.loadPlaylist({ list: t.listId, listType: 'playlist', index, startSeconds: startSec() });
+    applyAudio();
+  };
+
   // Crea el reproductor una vez.
   useEffect(() => {
     let cancelled = false;
@@ -151,28 +185,32 @@ function YouTubeBox({
       if (cancelled || !host.current) return;
       const div = document.createElement('div');
       host.current.appendChild(div);
-      const start = expected();
       player.current = new YT.Player(div, {
         width: '100%',
         height: '100%',
-        videoId: track.videoId,
         // Sin controles: la reproducción es común a la sala (nadie pausa ni adelanta por su cuenta).
-        // mute: 1 garantiza que el autoplay funcione; el sonido se activa en applyAudio.
-        playerVars: { autoplay: 1, mute: 1, start: start < 3 ? 0 : Math.floor(start), controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
+        playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0 },
         events: {
           onReady: () => {
             ready.current = true;
-            applyAudio();
+            loadCurrent();
           },
           onStateChange: (e) => {
             if (e.data === YT_PLAYING) setFailed(null);
-            if (e.data === YT_ENDED) cbs.current.onEnded(loadedKey.current);
+            if (e.data !== YT_ENDED) return;
+            const t = trackRef.current;
+            if (t.kind === 'yt') cbs.current.onEnded(t.key);
+            else {
+              const len = player.current?.getPlaylist()?.length ?? t.count ?? Infinity;
+              cbs.current.onEnded(t.key, { index: t.index, last: t.index >= len - 1 });
+            }
           },
           onError: (e) => {
+            const t = trackRef.current;
             if (OWNER_BLOCKED.has(e.data)) {
               setFailed('El dueño de este vídeo no permite reproducirlo fuera de YouTube. Saltando…');
-              cbs.current.onBlocked(loadedKey.current);
-            } else setFailed(`No se pudo cargar el vídeo en tu navegador (error ${e.data}).`);
+              cbs.current.onBlocked(t.key, t.kind === 'ytlist' ? t.index : undefined);
+            } else setFailed(`No se pudo cargar en tu navegador (error ${e.data}).`);
           },
         },
       });
@@ -192,19 +230,19 @@ function YouTubeBox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Cambio de canción.
+  // Cambio de elemento (otra canción u otra lista) o de posición dentro de la lista.
   useEffect(() => {
-    if (loadedKey.current === track.key) return;
-    loadedKey.current = track.key;
-    setFailed(null);
-    setProgress({ cur: 0, dur: 0 });
-    const start = expected();
-    if (ready.current) {
-      player.current?.loadVideoById({ videoId: track.videoId, startSeconds: start < 3 ? 0 : Math.floor(start) });
-      applyAudio();
+    const p = player.current;
+    if (!ready.current || !p || !loaded.current) return;
+    if (loaded.current.key !== track.key) loadCurrent();
+    else if (loaded.current.index !== listIndex) {
+      loaded.current = { key: track.key, index: listIndex };
+      listGuard.current.mismatch = 0;
+      setFailed(null);
+      if (p.getPlaylistIndex() !== listIndex) p.playVideoAt(listIndex);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track.key]);
+  }, [track.key, listIndex]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => applyAudio(), [volume, muted]);
@@ -213,10 +251,37 @@ function YouTubeBox({
   useEffect(() => {
     const t = setInterval(() => {
       const p = player.current;
+      const tr = trackRef.current;
       if (!ready.current || !p) return;
       const cur = p.getCurrentTime() || 0;
       const dur = p.getDuration() || 0;
       setProgress({ cur, dur });
+      if (tr.kind === 'ytlist') {
+        setItemTitle(p.getVideoData()?.title || null);
+        const g = listGuard.current;
+        const list = p.getPlaylist();
+        if (list?.length && tr.count === undefined && g.reportedCount !== tr.key) {
+          g.reportedCount = tr.key;
+          cbs.current.onListInfo(tr.key, list.length);
+        }
+        const pi = p.getPlaylistIndex();
+        if (pi === tr.index + 1) {
+          // El reproductor pasó solo a la siguiente: se avisa a la sala (cada pocos segundos hasta que la acepte).
+          if (Date.now() - g.advanceAt > 3000) {
+            g.advanceAt = Date.now();
+            cbs.current.onEnded(tr.key, { index: tr.index });
+          }
+          return;
+        }
+        if (pi >= 0 && pi !== tr.index) {
+          if (++g.mismatch >= 3) {
+            g.mismatch = 0;
+            p.playVideoAt(tr.index);
+          }
+          return;
+        }
+        g.mismatch = 0;
+      }
       const state = p.getPlayerState();
       if (state === YT_PAUSED || state === YT_UNSTARTED || state === YT_CUED) p.playVideo();
       if (state !== YT_PLAYING) return;
@@ -242,6 +307,11 @@ function YouTubeBox({
           </button>
         )}
       </div>
+      {itemTitle && (
+        <div className="mt-1 truncate text-center text-[11px] font-bold text-lime-200" title={itemTitle}>
+          🎵 {itemTitle}
+        </div>
+      )}
       <div className="mt-2 flex items-center gap-2 text-[10px] tabular-nums text-white/70">
         <span>{fmt(progress.cur)}</span>
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/15">
@@ -292,11 +362,12 @@ export interface MusicPanelProps {
   me: string | null;
   clockOffset?: number;
   onCommand: (text: string) => void;
-  onEnded: (key: string) => void;
-  onBlocked: (key: string) => void;
+  onEnded: (key: string, pos?: { index: number; last?: boolean }) => void;
+  onBlocked: (key: string, index?: number) => void;
+  onListInfo: (key: string, count: number) => void;
 }
 
-export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onEnded, onBlocked }: MusicPanelProps) {
+export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onEnded, onBlocked, onListInfo }: MusicPanelProps) {
   const { now, queue, skipVotes, stopVotes } = social;
   const { volume, muted, setVolume, toggleMute } = useLocalVolume();
   const [link, setLink] = useState('');
@@ -332,12 +403,19 @@ export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onE
       {now ? (
         <div className="rounded-xl bg-black/25 p-2">
           <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-lime-300">Sonando ahora</div>
-          {now.kind === 'yt' && <YouTubeBox track={now} clockOffset={clockOffset} volume={volume} muted={muted} onEnded={onEnded} onBlocked={onBlocked} />}
+          {(now.kind === 'yt' || now.kind === 'ytlist') && (
+            <YouTubeBox track={now} clockOffset={clockOffset} volume={volume} muted={muted} onEnded={onEnded} onBlocked={onBlocked} onListInfo={onListInfo} />
+          )}
           {now.kind === 'radio' && <RadioBox station={now.station} volume={volume} muted={muted} />}
           <div className="mt-1 truncate text-xs font-bold" title={trackLabel(now)}>
             {trackLabel(now)}
           </div>
           <div className="text-[10px] text-white/60">pedida por {now.byName}</div>
+          {now.kind === 'ytlist' && mine && (
+            <button className="mt-1 text-[10px] text-white/60 underline hover:text-white" onClick={() => onCommand('/skip todo')}>
+              Saltar la lista entera
+            </button>
+          )}
           <div className="mt-2 flex gap-1">
             <button
               onClick={() => onCommand('/skip')}
@@ -399,7 +477,7 @@ export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onE
         <input
           value={link}
           onChange={(e) => setLink(e.target.value)}
-          placeholder="Pega un enlace de YouTube…"
+          placeholder="Enlace de YouTube: canción, lista o mix…"
           className="min-w-0 flex-1 rounded-lg bg-white/10 px-2 py-1 text-xs placeholder:text-white/40"
           aria-label="Enlace de YouTube"
         />

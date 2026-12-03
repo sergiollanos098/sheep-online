@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { makeConfig } from '@/engine/config';
 import { botDecide, makeRand } from '@/engine/bot';
-import { applyChat, emptySocial, socialView, trackEnded, trackUnplayable, type Social } from '@/lib/social';
+import { applyChat, emptySocial, listInfo, socialView, trackEnded, trackUnplayable, type Social } from '@/lib/social';
 import type { SocialProps } from '@/components/SidePanel';
 import { addPlayer, applyIntent, createLobby, eligibleResponders, startGame } from '@/engine/reducer';
 import type { GameState, Intent } from '@/engine/types';
@@ -121,11 +121,14 @@ export default function LocalPage() {
         setSocial(r.social);
         return null;
       },
-      onTrackEnded: (key: string) => {
-        setSocial((s) => trackEnded(s, key, Date.now()) ?? s);
+      onTrackEnded: (key: string, pos?: { index: number; last?: boolean }) => {
+        setSocial((s) => trackEnded(s, key, Date.now(), pos) ?? s);
       },
-      onTrackBlocked: (key: string) => {
-        setSocial((s) => trackUnplayable(s, key, Date.now()) ?? s);
+      onTrackBlocked: (key: string, index?: number) => {
+        setSocial((s) => trackUnplayable(s, key, Date.now(), index) ?? s);
+      },
+      onListInfo: (key: string, count: number) => {
+        setSocial((s) => listInfo(s, key, count, Date.now()) ?? s);
       },
     };
   }, [state, viewer, social]);

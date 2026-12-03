@@ -10,9 +10,11 @@ export interface SocialProps {
   social: SocialView;
   /** Envía un mensaje o comando; devuelve un error legible o null. */
   onChat: (text: string) => Promise<string | null>;
-  onTrackEnded: (key: string) => void;
+  onTrackEnded: (key: string, pos?: { index: number; last?: boolean }) => void;
   /** El dueño del vídeo bloquea su reproducción fuera de YouTube: se salta para todos. */
-  onTrackBlocked: (key: string) => void;
+  onTrackBlocked: (key: string, index?: number) => void;
+  /** Cuántas canciones tiene la lista que suena (lo informa el primer reproductor que la carga). */
+  onListInfo: (key: string, count: number) => void;
   /** Jugadores que pueden votar para saltar/apagar. */
   voters: number;
   /** Mi id, para resaltar mis mensajes y no contarlos como no leídos. */
@@ -141,6 +143,7 @@ export function SidePanel({ log, socialProps }: { log: string[]; socialProps?: S
         onCommand={(t) => void socialProps.onChat(t)}
         onEnded={socialProps.onTrackEnded}
         onBlocked={socialProps.onTrackBlocked}
+        onListInfo={socialProps.onListInfo}
       />
       <section className="flex min-h-[260px] flex-1 flex-col rounded-2xl bg-stone-900/80 p-3 text-stone-100 shadow-inner">
         <div role="tablist" className="mb-2 flex gap-1">
