@@ -1,44 +1,12 @@
-// POST /api/rooms/[code]/chat  { text }                  -> mensaje de chat o comando para el DJ (/play, /radio, /skip...)
+// POST /api/rooms/[code]/chat  { text }                  -> mensaje de chat o comando para el DJ (/play nombre|enlace, /radio, /skip...)
 //                              { ended, index?, last? }  -> el reproductor de un cliente terminó la canción `ended`
 //                              { blocked, index? }       -> el dueño del vídeo impide reproducirlo fuera de YouTube
 //                              { listInfo, count }       -> cuántas canciones tiene la lista que suena
 import { HttpError, authenticate, errorResponse, loadRoom, mutateRoom, viewResponse } from '@/lib/rooms';
-import { applyChat, listInfo, playCommandRef, trackEnded, trackUnplayable, type PlayMeta } from '@/lib/social';
+import { lookupPlay } from '@/lib/music';
+import { applyChat, listInfo, trackEnded, trackUnplayable } from '@/lib/social';
 
 export const dynamic = 'force-dynamic';
-
-async function oembed(target: string): Promise<{ status: number; title?: string }> {
-  try {
-    const url = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(target)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000), cache: 'no-store' });
-    if (!res.ok) return { status: res.status };
-    const body = (await res.json()) as { title?: unknown };
-    return { status: res.status, title: typeof body.title === 'string' ? body.title : undefined };
-  } catch {
-    return { status: 0 }; // sin red o lento
-  }
-}
-
-/** Título de una lista (los mixes no tienen oEmbed: se quedan con el nombre genérico). */
-async function lookupList(listId: string): Promise<string | undefined> {
-  if (listId.startsWith('RD')) return undefined;
-  return (await oembed(`https://www.youtube.com/playlist?list=${listId}`)).title;
-}
-
-/** Consulta el oEmbed público de YouTube (sin clave) para validar el vídeo y obtener su título. */
-async function lookupVideo(videoId: string): Promise<PlayMeta> {
-  try {
-    const url = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000), cache: 'no-store' });
-    if (res.status === 401 || res.status === 403) return { rejected: 'Ese vídeo no permite reproducirse fuera de YouTube. Prueba con otro.' };
-    if (res.status === 404 || res.status === 400) return { rejected: 'Ese vídeo no existe o es privado.' };
-    if (!res.ok) return {};
-    const body = (await res.json()) as { title?: unknown };
-    return typeof body.title === 'string' ? { title: body.title } : {};
-  } catch {
-    return {}; // sin red o lento: se pone igualmente, sin título
-  }
-}
 
 export async function POST(req: Request, { params }: { params: Promise<{ code: string }> }) {
   try {
@@ -53,14 +21,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ code: s
       count?: unknown;
     };
     const playerId = authenticate(req, await loadRoom(code));
-    const ref = typeof body.text === 'string' ? playCommandRef(body.text) : null;
-    const meta: PlayMeta = {};
-    if (ref?.videoId) Object.assign(meta, await lookupVideo(ref.videoId));
-    // En una lista no se rechaza por el vídeo inicial: la lista sigue aunque esa canción falle.
-    if (ref?.listId) {
-      if (meta.rejected) delete meta.rejected;
-      meta.listTitle = await lookupList(ref.listId);
-    }
+    // /play: título del vídeo, búsqueda por nombre o canción de Spotify (antes de bloquear la sala).
+    const meta = typeof body.text === 'string' ? await lookupPlay(body.text) : {};
     const index = typeof body.index === 'number' && Number.isInteger(body.index) ? body.index : undefined;
     const row = await mutateRoom(code, (r) => {
       authenticate(req, r);

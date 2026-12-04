@@ -133,13 +133,37 @@ export interface PlayMeta {
   rejected?: string;
   /** Jugadores que pueden votar (para saltar/apagar por mayoría). Por defecto 1. */
   voters?: number;
+  /** Vídeo de YouTube encontrado al buscar por nombre o a partir de un enlace de Spotify. */
+  found?: { videoId: string; title?: string };
+}
+
+/** Qué pide un /play: un enlace de YouTube, una canción de Spotify, una búsqueda por nombre, o algo no válido. */
+export type PlayTarget =
+  | { kind: 'youtube'; ref: YouTubeRef }
+  | { kind: 'spotify'; type: string; id: string }
+  | { kind: 'search'; query: string }
+  | { kind: 'badlink' };
+
+const SPOTIFY_RE = /^(?:https?:\/\/)?open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{10,32})/i;
+const SPOTIFY_URI_RE = /^spotify:(track|album|playlist|artist|episode|show):([A-Za-z0-9]{10,32})$/i;
+
+export function parsePlayTarget(arg: string): PlayTarget | null {
+  const a = arg.trim();
+  if (!a) return null;
+  const yt = parseYouTube(a);
+  if (yt) return { kind: 'youtube', ref: yt };
+  const sp = a.match(SPOTIFY_RE) ?? a.match(SPOTIFY_URI_RE);
+  if (sp) return { kind: 'spotify', type: sp[1].toLowerCase(), id: sp[2] };
+  if (/^(https?:\/\/|www\.)\S+$/i.test(a) || /^\S+\.(com|be|link|net|org|io|app)\/\S*$/i.test(a)) return { kind: 'badlink' };
+  return { kind: 'search', query: a.slice(0, 120) };
 }
 
 export type ChatResult = { ok: true; social: Social } | { ok: false; error: string };
 
 const HELP = [
   'Comandos del DJ:',
-  '• /play <enlace de YouTube> — pone una canción, una lista o un mix (o lo añade a la cola)',
+  '• /play <nombre de la canción> — la busca en YouTube y la pone (ej.: /play despacito)',
+  '• /play <enlace> — YouTube (canción, lista o mix) o una canción de Spotify',
   `• /radio ${Object.keys(STATIONS).join(' | ')} — música original de la casa`,
   '• /skip — votar para saltar la canción (quien la pidió la salta directamente)',
   '• /skip todo — saltar la lista entera (solo quien la pidió)',
@@ -193,10 +217,16 @@ function advance(s: Social, now: number): void {
   startNext(s, now);
 }
 
-/** ¿Es un /play que requiere buscar datos en YouTube? Devuelve lo que hay que consultar. */
+/** ¿Qué pide un /play? (para que el servidor consulte YouTube o Spotify antes de aplicarlo). */
+export function playCommandTarget(text: string): PlayTarget | null {
+  const m = text.replace(/\s+/g, ' ').trim().match(/^\/(?:play|p|poner) (.+)$/i);
+  return m ? parsePlayTarget(m[1]) : null;
+}
+
+/** ¿Es un /play con enlace de YouTube? Devuelve lo que hay que consultar. */
 export function playCommandRef(text: string): YouTubeRef | null {
-  const m = text.trim().match(/^\/(?:play|p|poner)\s+(.+)$/i);
-  return m ? parseYouTube(m[1]) : null;
+  const t = playCommandTarget(text);
+  return t?.kind === 'youtube' ? t.ref : null;
 }
 
 /** Compatibilidad: id de vídeo de un /play. */
@@ -243,21 +273,42 @@ export function applyChat(prev: Social | undefined, who: Who, raw: unknown, now:
     case 'play':
     case 'p':
     case 'poner': {
-      if (!arg) {
-        dj(s, now, 'Pásame un enlace de YouTube (canción, lista o mix): /play https://youtu.be/…', who.id);
+      const target = parsePlayTarget(arg);
+      if (!target) {
+        dj(s, now, 'Dime qué poner: /play nombre de la canción, o un enlace de YouTube o Spotify.', who.id);
         break;
       }
-      const ref = parseYouTube(arg);
-      if (!ref) {
-        dj(s, now, 'No reconozco ese enlace. Solo acepto vídeos, listas o mixes de YouTube.', who.id);
+      if (target.kind === 'badlink') {
+        dj(s, now, 'No reconozco ese enlace. Acepto YouTube (canciones, listas y mixes), canciones de Spotify, o el nombre de la canción.', who.id);
+        break;
+      }
+      if (target.kind === 'spotify' && target.type !== 'track') {
+        dj(s, now, 'De Spotify solo puedo poner canciones sueltas (no álbumes, listas ni podcasts). Para una lista, pega una de YouTube.', who.id);
         break;
       }
       if (meta.rejected) {
         dj(s, now, meta.rejected, who.id);
         break;
       }
-      push(s, { at: now, by: who.id, name: who.name, text });
       const base = { by: who.id, byName: who.name };
+      // Una palabra de 11 letras que no era un vídeo (p. ej. «Thunderbolt»): el servidor la buscó por nombre.
+      if (target.kind === 'youtube' && meta.found && !target.ref.listId) {
+        push(s, { at: now, by: who.id, name: who.name, text });
+        enqueue(s, { kind: 'yt', key: `t${s.seq}`, videoId: meta.found.videoId, title: meta.found.title?.slice(0, 120), ...base }, now, who);
+        break;
+      }
+      if (target.kind !== 'youtube') {
+        // Búsqueda por nombre o canción de Spotify: suena el vídeo de YouTube que encontró el servidor.
+        if (!meta.found) {
+          dj(s, now, target.kind === 'search' ? `No encontré nada para «${target.query}». Prueba con otro nombre o pega un enlace.` : 'No pude leer esa canción de Spotify. Prueba con su nombre: /play nombre.', who.id);
+          break;
+        }
+        push(s, { at: now, by: who.id, name: who.name, text });
+        enqueue(s, { kind: 'yt', key: `t${s.seq}`, videoId: meta.found.videoId, title: meta.found.title?.slice(0, 120), ...base }, now, who);
+        break;
+      }
+      const ref = target.ref;
+      push(s, { at: now, by: who.id, name: who.name, text });
       const tracks: Track[] = [];
       if (ref.listId) {
         // Un mix que empieza en una canción: primero esa canción y después el mix.

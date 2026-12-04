@@ -141,6 +141,37 @@ describe('Chat y música por HTTP', () => {
   });
 });
 
+describe('/play por nombre y Spotify por HTTP', () => {
+  it('sin YOUTUBE_API_KEY explica que falta; con clave busca, decodifica el título y lo pone', async () => {
+    const host: Seat = await (await create(post({ name: 'Ana' }))).json();
+    const urls: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes('open.spotify.com/oembed')) return Response.json({ title: 'Blinding Lights' });
+      if (u.includes('googleapis.com/youtube/v3/search'))
+        return Response.json({ items: [{ id: { videoId: 'dQw4w9WgXcQ' }, snippet: { title: 'Soda Stereo - De M&uacute;sica Ligera &amp; m&#225;s' } }] });
+      return new Response('Not Found', { status: 404 });
+    });
+    try {
+      let body = await (await chat(post({ text: '/play de musica ligera' }, host), ctx(host.code))).json();
+      expect(body.social.now).toBeNull();
+      expect(body.social.chat.at(-1).text).toMatch(/YOUTUBE_API_KEY/);
+      process.env.YOUTUBE_API_KEY = 'test-key';
+      body = await (await chat(post({ text: '/play de musica ligera' }, host), ctx(host.code))).json();
+      expect(body.social.now).toMatchObject({ kind: 'yt', videoId: 'dQw4w9WgXcQ' });
+      expect(body.social.now.title).toContain('& más');
+      expect(urls.find((u) => u.includes('/search'))).toContain('videoEmbeddable=true');
+      body = await (await chat(post({ text: '/play https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b' }, host), ctx(host.code))).json();
+      expect(body.social.queue).toHaveLength(1);
+      expect(urls.some((u) => u.includes('q=Blinding%20Lights'))).toBe(true);
+    } finally {
+      delete process.env.YOUTUBE_API_KEY;
+      fetchMock.mockRestore();
+    }
+  });
+});
+
 describe('Votación por HTTP', () => {
   it('con 2 jugadores, saltar la canción de otro necesita los 2 votos; un vídeo bloqueado se salta', async () => {
     const host: Seat = await (await create(post({ name: 'Ana' }))).json();

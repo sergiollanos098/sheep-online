@@ -55,7 +55,7 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
 
 ## Reglas de la casa
 
-1. **Rebaños para ganar: 3 con cualquier número de jugadores** (la spec pedía 5 con 2–3 jugadores, 4 con 4 y 3 con 5–6). Cambiado a petición del usuario para partidas más rápidas. Para volver a la regla original, edita `flocksToWin` en `src/engine/deck.config.json`.
+1. **Rebaños para ganar: 5 con 2 jugadores, 4 con 3–4 y 3 con 5–6** (a petición del usuario; antes se usó 3 para todos). Se edita en `flocksToWin` de `src/engine/deck.config.json`.
 
 ## Chat y música (DJ Oveja)
 
@@ -86,3 +86,10 @@ Los números (copias, rebaños para ganar, efectos de los depredadores, ventanas
   `/skip` salta una canción de la lista (por votación); `/skip todo` salta la lista entera y solo puede hacerlo quien la pidió.
   Un enlace `watch?v=X&list=RD…` (mix que empieza en una canción) pone primero esa canción y después el mix.
   Listas personales (WL, LL, LM) no se aceptan porque solo las ve su dueño.
+
+### /play por nombre y enlaces de Spotify
+
+- **Por nombre** (`/play de música ligera`): el servidor busca con la YouTube Data API v3 (`search.list`, solo vídeos que se pueden insertar). Necesita `YOUTUBE_API_KEY`; sin ella el DJ lo explica y los enlaces siguen funcionando. Cada búsqueda gasta 100 de las 10 000 unidades diarias gratis, por eso se guardan 6 h en memoria. No se raspa la web de YouTube (lo prohíben sus términos).
+- **Spotify**: el audio de Spotify no se puede reproducir sincronizado para todos (su reproductor insertado da 30 s sin sesión y la Web Playback SDK exige Premium e inicio de sesión de cada jugador; además, desde febrero de 2026 su Web API exige Premium al dueño de la app). Como los bots de Discord, se lee el nombre de la canción con el oEmbed público de Spotify (sin clave) y se pone ese tema desde YouTube. Solo canciones sueltas: el oEmbed de un álbum o lista no trae sus canciones.
+- Una palabra suelta de 11 letras (`/play Thunderbolt`) parece un id de vídeo: si YouTube dice que no existe, se busca como nombre.
+- La partida local usa `POST /api/music/lookup` (con un límite de 10 por minuto por IP) para resolver el `/play` antes de aplicarlo en el navegador.

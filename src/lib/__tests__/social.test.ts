@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, listInfo, parseYouTube, parseYouTubeId, socialView, trackEnded, trackUnplayable, votesNeeded, type Social } from '../social';
+import { CHAT_KEEP, DJ_ID, applyChat, emptySocial, listInfo, parsePlayTarget, parseYouTube, parseYouTubeId, socialView, trackEnded, trackUnplayable, votesNeeded, type Social } from '../social';
 
 const ana = { id: 'a', name: 'Ana' };
 const beto = { id: 'b', name: 'Beto' };
@@ -175,5 +175,40 @@ describe('Listas y mixes', () => {
     expect(trackUnplayable(s, key, 1200, 3)).toBeNull();
     s = trackUnplayable(s, key, 1200, 0)!;
     expect(s.now).toMatchObject({ kind: 'ytlist', index: 1 });
+  });
+});
+
+describe('/play por nombre y con Spotify', () => {
+  it('distingue enlaces de YouTube, Spotify, otros enlaces y nombres', () => {
+    expect(parsePlayTarget('https://youtu.be/dQw4w9WgXcQ')).toMatchObject({ kind: 'youtube' });
+    expect(parsePlayTarget('https://open.spotify.com/intl-es/track/0VjIjW4GlUZAMYd2vXMi3b?si=x')).toEqual({ kind: 'spotify', type: 'track', id: '0VjIjW4GlUZAMYd2vXMi3b' });
+    expect(parsePlayTarget('spotify:album:4yP0hdKOZPNshxUOjY0cZj')).toEqual({ kind: 'spotify', type: 'album', id: '4yP0hdKOZPNshxUOjY0cZj' });
+    expect(parsePlayTarget('https://vimeo.com/123')).toEqual({ kind: 'badlink' });
+    expect(parsePlayTarget('soda stereo de música ligera')).toEqual({ kind: 'search', query: 'soda stereo de música ligera' });
+  });
+
+  it('pone el vídeo que encontró el servidor; sin resultado avisa en privado', () => {
+    let s = ok(applyChat(undefined, ana, '/play de música ligera', 1000, { found: { videoId: 'dQw4w9WgXcQ', title: 'Soda Stereo - De Música Ligera' } }));
+    expect(s.now).toMatchObject({ kind: 'yt', videoId: 'dQw4w9WgXcQ', title: 'Soda Stereo - De Música Ligera', byName: 'Ana' });
+    s = ok(applyChat(s, beto, '/play algo rarísimo', 2000));
+    expect(s.queue).toHaveLength(0);
+    expect(s.chat.at(-1)).toMatchObject({ only: 'b', text: expect.stringContaining('No encontré') });
+    s = ok(applyChat(s, beto, '/play otra', 3000, { rejected: 'Se agotaron las búsquedas' }));
+    expect(s.chat.at(-1)).toMatchObject({ only: 'b', text: 'Se agotaron las búsquedas' });
+  });
+
+  it('Spotify: canciones sí; álbumes y listas no; enlaces de otros sitios tampoco', () => {
+    let s = ok(applyChat(undefined, ana, '/play https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b', 1000, { found: { videoId: 'dQw4w9WgXcQ', title: 'Blinding Lights' } }));
+    expect(s.now).toMatchObject({ videoId: 'dQw4w9WgXcQ', title: 'Blinding Lights' });
+    s = ok(applyChat(s, ana, '/play https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', 2000));
+    expect(s.queue).toHaveLength(0);
+    expect(s.chat.at(-1)?.text).toMatch(/solo puedo poner canciones sueltas/);
+    s = ok(applyChat(s, ana, '/play https://vimeo.com/123', 3000));
+    expect(s.chat.at(-1)?.text).toMatch(/No reconozco ese enlace/);
+  });
+
+  it('una palabra de 11 letras que no era un vídeo se pone con lo que encontró la búsqueda', () => {
+    const s = ok(applyChat(undefined, ana, '/play Thunderbolt', 1000, { found: { videoId: 'dQw4w9WgXcQ', title: 'Thunderbolt' } }));
+    expect(s.now).toMatchObject({ videoId: 'dQw4w9WgXcQ', title: 'Thunderbolt' });
   });
 });

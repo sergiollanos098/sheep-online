@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { makeConfig } from '@/engine/config';
 import { botDecide, makeRand } from '@/engine/bot';
-import { applyChat, emptySocial, listInfo, socialView, trackEnded, trackUnplayable, type Social } from '@/lib/social';
+import { applyChat, emptySocial, listInfo, playCommandTarget, socialView, trackEnded, trackUnplayable, type PlayMeta, type Social } from '@/lib/social';
 import type { SocialProps } from '@/components/SidePanel';
 import { addPlayer, applyIntent, createLobby, eligibleResponders, startGame } from '@/engine/reducer';
 import type { GameState, Intent } from '@/engine/types';
@@ -45,6 +45,9 @@ export default function LocalPage() {
   const [viewer, setViewer] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(true);
   const [social, setSocial] = useState<Social>(emptySocial);
+  // La búsqueda de /play es asíncrona: al volver se aplica sobre el estado más reciente, no el de antes.
+  const socialRef = useRef(social);
+  socialRef.current = social;
   const rand = useMemo(() => makeRand(Date.now()), []);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -116,7 +119,13 @@ export default function LocalPage() {
       social: socialView(social, viewer),
       me: viewer,
       onChat: async (text: string) => {
-        const r = applyChat(social, { id: viewer, name: me?.name ?? '?' }, text, Date.now(), { voters });
+        // /play necesita al servidor (títulos, búsqueda por nombre, Spotify); el resto se aplica aquí mismo.
+        const meta = playCommandTarget(text)
+          ? ((await fetch('/api/music/lookup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+              .then((r) => r.json())
+              .catch(() => ({}))) as PlayMeta)
+          : {};
+        const r = applyChat(socialRef.current, { id: viewer, name: me?.name ?? '?' }, text, Date.now(), { ...meta, voters });
         if (!r.ok) return r.error;
         setSocial(r.social);
         return null;

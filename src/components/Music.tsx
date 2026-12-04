@@ -437,7 +437,7 @@ export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onE
         </div>
       ) : (
         <p className="rounded-xl bg-black/25 p-2 text-xs text-white/70">
-          No suena nada. Pega un enlace de YouTube, elige una emisora o escribe <b>/play</b> en el chat.
+          No suena nada. Escribe el nombre de una canción, pega un enlace de YouTube o Spotify, o elige una emisora.
         </p>
       )}
 
@@ -477,9 +477,9 @@ export function MusicPanel({ social, voters, me, clockOffset = 0, onCommand, onE
         <input
           value={link}
           onChange={(e) => setLink(e.target.value)}
-          placeholder="Enlace de YouTube: canción, lista o mix…"
+          placeholder="Nombre de la canción o enlace (YouTube / Spotify)…"
           className="min-w-0 flex-1 rounded-lg bg-white/10 px-2 py-1 text-xs placeholder:text-white/40"
-          aria-label="Enlace de YouTube"
+          aria-label="Canción a poner: nombre o enlace"
         />
         <button className="rounded-lg bg-lime-500 px-2 text-xs font-bold text-white disabled:opacity-40" disabled={!link.trim()}>
           ➕

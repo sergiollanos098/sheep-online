@@ -17,7 +17,7 @@
   "useGolden": false,
   "goldenCount": 3,
   "sheepCopies": 9,
-  "flocksToWin": { "2": 3, "3": 3, "4": 3, "5": 3, "6": 3 },
+  "flocksToWin": { "2": 5, "3": 4, "4": 4, "5": 3, "6": 3 },
   "sheepTypes": [
     { "id": "dino", "name": "Oveja Dinosaurio", "color": "#4caf50" },
     { "id": "pirate", "name": "Oveja Pirata", "color": "#8d5524" },

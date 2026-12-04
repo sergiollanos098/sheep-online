@@ -217,12 +217,14 @@ describe('Efecto secundario sin cartas', () => {
 });
 
 describe('Victoria', () => {
-  it('con 2 rebaños no se gana; al formar el 3.º, sí (de 2 a 6 jugadores)', () => {
+  it('rebaños para ganar según jugadores: 2→5, 3→4, 4→4, 5→3, 6→3; con uno menos no se gana', () => {
+    const need: Record<number, number> = { 2: 5, 3: 4, 4: 4, 5: 3, 6: 3 };
+    const types = ['dino', 'ninja', 'chef', 'robot', 'pirate', 'vampire'];
     for (const n of [2, 3, 4, 5, 6]) {
       const s = blank(n);
-      P(s, 0).flocks = ['dino', 'ninja'].map((t) => flock(t));
+      P(s, 0).flocks = types.slice(0, need[n] - 1).map((t) => flock(t));
       P(s, 0).hand = [sheep('astro')];
-      s.deck = [sheep('astro'), sheep('chef')];
+      s.deck = [sheep('astro'), sheep('dad')];
       let r = ok(s, 'p0', { type: 'endTurn' });
       expect(r.winner).toBeNull();
       P(r, 0).hand.push(sheep('astro'));
