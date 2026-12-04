@@ -186,7 +186,8 @@ export function CardView({
     disabled ? 'opacity-50 grayscale-[40%]' : '',
     ghosted ? 'opacity-25 scale-95' : '',
     onClick && !disabled ? 'cursor-pointer hover:-translate-y-1 hover:-rotate-1' : onClick ? 'cursor-not-allowed' : '',
-    onPointerDown ? 'touch-pan-x' : '',
+    // Las cartas de la mano se arrastran con el dedo: el gesto no debe desplazar la página.
+    onPointerDown ? 'touch-none' : '',
   ].join(' ');
   const showText = size !== 'xs';
 

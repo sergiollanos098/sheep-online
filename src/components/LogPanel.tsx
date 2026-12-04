@@ -1,14 +1,25 @@
 'use client';
 import { useEffect, useRef } from 'react';
 
+/**
+ * Lleva una caja con scroll a su final cuando crece su contenido.
+ * Desplaza solo la propia caja: scrollIntoView movía también la página entera, y en el celular
+ * (donde el registro está debajo de la mesa) bajaba la pantalla cada vez que había una jugada.
+ */
+export function useStickToBottom<T extends HTMLElement>(dep: unknown) {
+  const box = useRef<T>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [dep]);
+  return box;
+}
+
 /** Líneas del registro de la partida, con desplazamiento automático al final. */
 export function LogList({ log }: { log: string[] }) {
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [log.length]);
+  const box = useStickToBottom<HTMLDivElement>(log.length);
   return (
-    <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1 text-xs leading-snug" aria-live="polite">
+    <div ref={box} className="max-h-[50vh] min-h-0 flex-1 space-y-1 overflow-y-auto pr-1 text-xs leading-snug lg:max-h-none" aria-live="polite">
       {log.map((line, i) => (
         <p
           key={i}
@@ -19,7 +30,6 @@ export function LogList({ log }: { log: string[] }) {
           {line}
         </p>
       ))}
-      <div ref={end} />
     </div>
   );
 }

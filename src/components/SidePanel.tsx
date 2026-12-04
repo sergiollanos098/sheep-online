@@ -2,7 +2,7 @@
 // Columna derecha: reproductor de música y pestañas Registro | Chat.
 import { useEffect, useRef, useState } from 'react';
 import { DJ_ID, CHAT_MAX_LEN, type ChatMsg, type SocialView } from '@/lib/social';
-import { LogList } from './LogPanel';
+import { LogList, useStickToBottom } from './LogPanel';
 import { MusicPanel } from './Music';
 import { playSound } from './sound';
 
@@ -30,10 +30,7 @@ function colorFor(id: string) {
 }
 
 function ChatList({ chat, me }: { chat: ChatMsg[]; me: string | null }) {
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [chat.length]);
+  const box = useStickToBottom<HTMLDivElement>(chat.length);
   if (!chat.length)
     return (
       <div className="flex-1 text-xs italic text-white/60">
@@ -41,7 +38,7 @@ function ChatList({ chat, me }: { chat: ChatMsg[]; me: string | null }) {
       </div>
     );
   return (
-    <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs leading-snug" aria-live="polite">
+    <div ref={box} className="max-h-[50vh] min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs leading-snug lg:max-h-none" aria-live="polite">
       {chat.map((m) => (
         <div
           key={m.id}
@@ -52,7 +49,6 @@ function ChatList({ chat, me }: { chat: ChatMsg[]; me: string | null }) {
           <span className="whitespace-pre-line break-words">: {m.text}</span>
         </div>
       ))}
-      <div ref={end} />
     </div>
   );
 }

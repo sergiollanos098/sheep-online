@@ -2,7 +2,7 @@
 // Mesa de juego: rivales arriba, Campo/mazo/descarte al centro, tus rebaños y tu mano abajo, registro a la derecha.
 // Incluye arrastrar y soltar (cartas de la mano sobre el Campo, rivales, rebaños o el centro),
 // vuelos de cartas entre zonas y efectos especiales derivados de cada cambio de la vista.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ACTION_INFO, ATTACK_ICON } from '@/engine/config';
 import { cardHint } from '@/engine/hints';
 import type { ActionTarget, ActionType, Card, Intent } from '@/engine/types';
@@ -49,12 +49,35 @@ interface DragState {
   started: boolean;
   pointerType: string;
   lastX: number;
+  /** Posición actual del puntero (para el desplazamiento automático en los bordes). */
+  curX: number;
+  curY: number;
+  /** Desde cuándo está el puntero en la zona del borde (0 = fuera). */
+  edgeSince: number;
   tilt: number;
   over: Element | null;
   result: DropResult | null;
 }
 
 const center = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
+/** true en pantallas estrechas (celular): cartas más pequeñas y mesa compacta. */
+function useCompact(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const m = window.matchMedia('(max-width: 639px)');
+      m.addEventListener('change', cb);
+      return () => m.removeEventListener('change', cb);
+    },
+    () => window.matchMedia('(max-width: 639px)').matches,
+    () => false,
+  );
+}
+
+/** Margen (px) junto al borde de la pantalla en el que, al arrastrar, la página se desplaza sola… */
+const EDGE = 48;
+/** …tras mantener ahí el dedo este tiempo (para no mover el Campo justo cuando se apunta a él). */
+const EDGE_DWELL_MS = 350;
 
 export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, topBar, social }: TableProps) {
   const [selected, setSelected] = useState<string[]>([]);
@@ -67,6 +90,9 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
   const [dragging, setDragging] = useState<{ card: Card; origin: Rect } | null>(null);
   const dragCard = dragging?.card ?? null;
   const now = useNow(clockOffset);
+  const compact = useCompact();
+  const cardSize = compact ? 'sm' : 'md';
+  const mainRef = useRef<HTMLElement>(null);
 
   const me = view.players.find((p) => p.id === view.you);
   const myTurn = view.phase === 'turn' && view.currentId === view.you;
@@ -110,6 +136,35 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
     }
     if (view !== prev) prevView.current = view;
   });
+
+  // Ancla de scroll: al cambiar de turno aparecen o desaparecen cosas por encima de la mano (barra de acciones,
+  // Acción en curso...). Safari en iPhone no compensa ese cambio y la mano "baja" en pantalla. Antes de pintar,
+  // se ajusta el scroll para que la mano se quede en el mismo sitio en el que la estaba mirando la persona.
+  const handTop = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const hand = document.querySelector('[data-zone="hand"]');
+    if (!hand) return;
+    const scroller = mainRef.current && mainRef.current.scrollHeight > mainRef.current.clientHeight + 1 && getComputedStyle(mainRef.current).overflowY !== 'visible' ? mainRef.current : null;
+    const top = hand.getBoundingClientRect().top;
+    const prev = handTop.current;
+    if (prev !== null && Math.abs(top - prev) > 1 && prev < window.innerHeight && prev > -hand.getBoundingClientRect().height && !drag.current?.started) {
+      if (scroller) scroller.scrollBy(0, top - prev);
+      else window.scrollBy(0, top - prev);
+    }
+    handTop.current = hand.getBoundingClientRect().top;
+  });
+  useEffect(() => {
+    const update = () => {
+      const hand = document.querySelector('[data-zone="hand"]');
+      if (hand) handTop.current = hand.getBoundingClientRect().top;
+    };
+    window.addEventListener('scroll', update, { capture: true, passive: true });
+    window.addEventListener('resize', update, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', update, { capture: true });
+      window.removeEventListener('resize', update);
+    };
+  }, []);
 
   // Plazos: al llegar a cero se pide la vista para forzar la resolución.
   const deadline = view.pending?.deadline ?? view.choice?.deadline ?? null;
@@ -291,6 +346,9 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
       started: false,
       pointerType: e.pointerType,
       lastX: e.clientX,
+      curX: e.clientX,
+      curY: e.clientY,
+      edgeSince: 0,
       tilt: 0,
       over: null,
       result: null,
@@ -315,21 +373,42 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
       const dx = e.clientX - d.startX;
       const dy = e.clientY - d.startY;
       if (Math.hypot(dx, dy) < 8) return;
-      // En táctil, un gesto horizontal es para desplazar la mano, no para arrastrar.
-      if (d.pointerType === 'touch' && Math.abs(dy) < Math.abs(dx)) {
-        drag.current = null;
-        removeListeners();
-        return;
-      }
       d.started = true;
+      // Con el dedo, la carta se dibuja por encima del dedo para que se vea dónde se suelta.
+      if (d.pointerType !== 'mouse') {
+        d.offX = d.origin.w / 2;
+        d.offY = d.origin.h + 28;
+      }
       document.body.classList.add('rd-dragging');
       playSound('pickup');
       setDragging({ card: d.card, origin: d.origin });
+      requestAnimationFrame(edgeScroll);
     }
     e.preventDefault();
+    d.curX = e.clientX;
+    d.curY = e.clientY;
     placeFloat(d, e.clientX, e.clientY);
     const under = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drop]') ?? null;
     setOver(d, under, e.clientX, e.clientY);
+  }
+
+  /** Mientras se arrastra cerca del borde superior o inferior, desplaza la mesa (en el celular el Campo queda lejos de la mano). */
+  function edgeScroll() {
+    const d = drag.current;
+    if (!d?.started) return;
+    const h = window.innerHeight;
+    const inEdge = d.curY < EDGE || d.curY > h - EDGE;
+    if (!inEdge) d.edgeSince = 0;
+    else if (!d.edgeSince) d.edgeSince = performance.now();
+    const ready = inEdge && performance.now() - d.edgeSince > EDGE_DWELL_MS;
+    const step = !ready ? 0 : d.curY < EDGE ? -Math.ceil((EDGE - d.curY) / 6) : Math.ceil((d.curY - (h - EDGE)) / 6);
+    if (step) {
+      window.scrollBy(0, step);
+      mainRef.current?.scrollBy(0, step);
+      const under = document.elementFromPoint(d.curX, d.curY)?.closest('[data-drop]') ?? null;
+      setOver(d, under, d.curX, d.curY);
+    }
+    requestAnimationFrame(edgeScroll);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -447,13 +526,17 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
   const current = view.players.find((p) => p.id === view.currentId);
 
   return (
-    <div className="grid min-h-screen gap-3 p-3 lg:h-screen lg:grid-cols-[1fr_300px]">
-      <main className={`flex min-h-0 flex-col gap-3 lg:overflow-y-auto lg:pr-1 ${shake ? 'animate-table-shake' : ''}`}>
+    <div className="grid min-h-screen gap-2 p-2 sm:gap-3 sm:p-3 lg:h-screen lg:grid-cols-[1fr_300px]">
+      <main ref={mainRef} className={`flex min-w-0 min-h-0 flex-col gap-2 sm:gap-3 lg:overflow-y-auto lg:pr-1 ${shake ? 'animate-table-shake' : ''}`}>
         {/* barra superior */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-white">
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-black drop-shadow">🐑 Rebaño Disfrazado</h1>
-            {view.flocksToWin && <span className="rounded-full bg-black/30 px-2 py-0.5 text-xs">Para ganar: {view.flocksToWin} rebaños sin delatar</span>}
+          <div className="flex items-center gap-2 sm:gap-3">
+            <h1 className="text-lg font-black drop-shadow sm:text-xl">🐑 Rebaño Disfrazado</h1>
+            {view.flocksToWin && (
+              <span className="rounded-full bg-black/30 px-2 py-0.5 text-xs" title={`Para ganar: ${view.flocksToWin} rebaños sin delatar`}>
+                {compact ? `🏆 ${view.flocksToWin} rebaños` : `Para ganar: ${view.flocksToWin} rebaños sin delatar`}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {topBar}
@@ -476,16 +559,17 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
         </div>
 
         {/* rivales */}
-        <section className="flex flex-wrap gap-2">
+        {/* En el celular, los rivales van en una franja que se desliza de lado. */}
+        <section className={compact ? '-mx-2 flex snap-x gap-2 overflow-x-auto px-2 pb-1' : 'flex flex-wrap gap-2'}>
           {rivals.map((p) => (
-            <RivalPanel key={p.id} p={p} view={view} />
+            <RivalPanel key={p.id} p={p} view={view} compact={compact} />
           ))}
         </section>
 
         {/* centro: estado, Campo, mazo y descarte */}
         <section
           data-drop="play"
-          className="flex shrink-0 flex-col items-center justify-center gap-3 rounded-3xl border-4 border-dashed border-white/25 bg-black/10 p-3"
+          className="flex shrink-0 flex-col items-center justify-center gap-2 rounded-3xl border-4 border-dashed border-white/25 bg-black/10 p-2 sm:gap-3 sm:p-3"
         >
           <StatusBanner view={view} iCanRespond={iCanRespond} current={current} />
           {pending && (
@@ -545,48 +629,84 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
             </div>
           )}
 
-          <div className="flex flex-wrap items-end justify-center gap-6">
-            <div className="flex flex-col items-center gap-1" data-zone="deck">
-              <div className="relative">
-                {view.deckCount > 1 && <CardBack size="md" className="absolute left-1 top-1 opacity-70" />}
-                <CardBack size="md" className="relative" />
+          {(() => {
+            const deck = (
+              <div className={`flex items-center gap-1 ${compact ? 'flex-row' : 'flex-col'}`} data-zone="deck">
+                <div className="relative">
+                  {view.deckCount > 1 && <CardBack size={compact ? 'xs' : 'md'} className="absolute left-1 top-1 opacity-70" />}
+                  <CardBack size={compact ? 'xs' : 'md'} className="relative" />
+                </div>
+                <span className="text-xs font-bold text-white">Mazo: {view.deckCount}</span>
               </div>
-              <span className="text-xs font-bold text-white">Mazo: {view.deckCount}</span>
-            </div>
-            <div className="flex flex-col items-center gap-1">
-              <div data-zone="field" className={`flex gap-2 rounded-2xl p-2 ${fieldMode ? 'bg-sky-300/40 ring-4 ring-sky-300' : 'bg-white/10'}`}>
-                {view.field.length === 0 && <div className="flex h-36 w-24 items-center justify-center text-xs text-white/70">vacío</div>}
-                {view.field.map((c) => (
-                  <CardView
-                    key={c.id}
-                    card={c}
-                    config={view.config}
-                    drop={`field|${c.id}`}
-                    highlight={!!fieldMode}
-                    onClick={fieldMode ? () => onFieldClick(c) : undefined}
-                  />
-                ))}
+            );
+            const discard = (
+              <div className={`flex items-center gap-1 ${compact ? 'flex-row' : 'flex-col'}`} data-zone="discard">
+                <button onClick={() => setDialog({ kind: 'discard' })} title="Ver el descarte">
+                  {view.discard.length ? (
+                    <CardView card={view.discard[view.discard.length - 1]} config={view.config} size={compact ? 'xs' : 'md'} />
+                  ) : (
+                    <div className={`flex items-center justify-center rounded-xl border-2 border-dashed border-white/50 text-xs text-white/70 ${compact ? 'h-12 w-9' : 'h-36 w-24'}`}>
+                      {compact ? '' : 'vacío'}
+                    </div>
+                  )}
+                </button>
+                <span className="text-xs font-bold text-white">Descarte: {view.discard.length}</span>
               </div>
-              <span className="text-xs font-bold text-white">
-                Campo {fieldMode === 'trade' ? '— pulsa la carta que quieres a cambio' : fieldMode === 'buy' ? '— pulsa la carta que quieres comprar' : myTurn ? '— arrastra una carta encima para cambiarla' : ''}
-              </span>
-            </div>
-            <div className="flex flex-col items-center gap-1" data-zone="discard">
-              <button onClick={() => setDialog({ kind: 'discard' })} title="Ver el descarte">
-                {view.discard.length ? (
-                  <CardView card={view.discard[view.discard.length - 1]} config={view.config} />
-                ) : (
-                  <div className="flex h-36 w-24 items-center justify-center rounded-xl border-2 border-dashed border-white/50 text-xs text-white/70">vacío</div>
-                )}
-              </button>
-              <span className="text-xs font-bold text-white">Descarte: {view.discard.length}</span>
-            </div>
-          </div>
+            );
+            const field = (
+              <div className="flex flex-col items-center gap-1">
+                <div data-zone="field" className={`flex gap-2 rounded-2xl p-2 ${fieldMode ? 'bg-sky-300/40 ring-4 ring-sky-300' : 'bg-white/10'}`}>
+                  {view.field.length === 0 && (
+                    <div className={`flex items-center justify-center text-xs text-white/70 ${compact ? 'h-24 w-16' : 'h-36 w-24'}`}>vacío</div>
+                  )}
+                  {view.field.map((c) => (
+                    <CardView
+                      key={c.id}
+                      card={c}
+                      config={view.config}
+                      size={cardSize}
+                      drop={`field|${c.id}`}
+                      highlight={!!fieldMode}
+                      onClick={fieldMode ? () => onFieldClick(c) : undefined}
+                    />
+                  ))}
+                </div>
+                <span className="text-center text-xs font-bold text-white">
+                  Campo{' '}
+                  {fieldMode === 'trade'
+                    ? '— pulsa la carta que quieres a cambio'
+                    : fieldMode === 'buy'
+                      ? '— pulsa la carta que quieres comprar'
+                      : myTurn
+                        ? compact
+                          ? '— arrastra una carta encima'
+                          : '— arrastra una carta encima para cambiarla'
+                        : ''}
+                </span>
+              </div>
+            );
+            // En el celular: el Campo arriba y, debajo, mazo y descarte en pequeño.
+            return compact ? (
+              <div className="flex flex-col items-center gap-2">
+                {field}
+                <div className="flex items-center gap-6">
+                  {deck}
+                  {discard}
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-end justify-center gap-6">
+                {deck}
+                {field}
+                {discard}
+              </div>
+            );
+          })()}
         </section>
 
         {/* yo: rebaños, acciones y mano */}
         {me && (
-          <section data-player={me.id} className={`rounded-3xl p-3 shadow-lg ${myTurn ? 'bg-amber-100/95 ring-4 ring-lime-300' : 'bg-amber-50/90'}`}>
+          <section data-player={me.id} className={`rounded-3xl p-2 shadow-lg sm:p-3 ${myTurn ? 'bg-amber-100/95 ring-4 ring-lime-300' : 'bg-amber-50/90'}`}>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-black">{me.name} (tú)</span>
@@ -598,8 +718,8 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
                 {me.flocks.some((f) => f.exposedBy) && <b className="text-red-600"> · tienes un rebaño delatado: no puedes ganar</b>}
               </span>
             </div>
-            <div data-zone="myflocks" className="mb-3 min-h-12 rounded-xl bg-green-800/80 p-2">
-              <FlockList flocks={me.flocks} config={view.config} ownerId={me.id} empty="Aún no tienes rebaños: junta 3 ovejas iguales" />
+            <div data-zone="myflocks" className="mb-2 min-h-12 rounded-xl bg-green-800/80 p-2 sm:mb-3">
+              <FlockList flocks={me.flocks} config={view.config} size={compact ? 'xs' : 'sm'} ownerId={me.id} empty="Aún no tienes rebaños: junta 3 ovejas iguales" />
             </div>
 
             {myTurn && (
@@ -622,11 +742,14 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
             )}
             {myTurn && selected.length === 0 && (
               <p className="mb-1 text-xs text-stone-600">
-                Arrastra cartas: sobre el Campo para cambiarlas · Acciones sobre un rival, un rebaño o el centro. También puedes seleccionar: 2 iguales para comprar · 2 cualesquiera para quitar un Delatar · 5 ovejas distintas para un comodín.
+                {compact
+                  ? 'Arrastra una carta al Campo, a un rival o al centro. Toca para seleccionar.'
+                  : 'Arrastra cartas: sobre el Campo para cambiarlas · Acciones sobre un rival, un rebaño o el centro. También puedes seleccionar: 2 iguales para comprar · 2 cualesquiera para quitar un Delatar · 5 ovejas distintas para un comodín.'}
               </p>
             )}
 
-            <div data-zone="hand" className="flex gap-2 overflow-x-auto pb-2 pt-4">
+            {/* La mano se reparte en filas que caben en la pantalla (sin desplazamiento lateral). */}
+            <div data-zone="hand" className="flex flex-wrap justify-center gap-1.5 pb-1 pt-3 sm:justify-start sm:gap-2 sm:pb-2 sm:pt-4">
               {view.hand.length === 0 && <span className="text-sm italic text-stone-500">Sin cartas en la mano.</span>}
               {view.hand.map((c) => {
                 const h = cardHint(view, c);
@@ -636,6 +759,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
                     key={c.id}
                     card={c}
                     config={view.config}
+                    size={cardSize}
                     selected={selected.includes(c.id)}
                     highlight={h.playable}
                     disabled={!h.usable}
@@ -660,7 +784,7 @@ export function Table({ view, onIntent, clockOffset = 0, onDeadline, onExit, top
           className="pointer-events-none fixed left-0 top-0 z-[75] drop-shadow-2xl"
           style={{ transform: `translate(${dragging!.origin.x}px, ${dragging!.origin.y}px)` }}
         >
-          <CardView card={dragCard} config={view.config} flip={false} />
+          <CardView card={dragCard} config={view.config} size={cardSize} flip={false} />
         </div>
       )}
       <div ref={labelRef} style={{ display: 'none' }} />
@@ -841,7 +965,7 @@ function StatusBanner({ view, iCanRespond, current }: { view: GameView; iCanResp
   );
 }
 
-function RivalPanel({ p, view }: { p: PlayerView; view: GameView }) {
+function RivalPanel({ p, view, compact }: { p: PlayerView; view: GameView; compact?: boolean }) {
   const isCurrent = view.currentId === p.id && view.phase !== 'finished';
   const exposed = p.flocks.some((f) => f.exposedBy);
   return (
@@ -849,7 +973,7 @@ function RivalPanel({ p, view }: { p: PlayerView; view: GameView }) {
       data-player={p.id}
       data-drop={`player|${p.id}`}
       data-zone={`rival-${p.id}`}
-      className={`min-w-[180px] flex-1 rounded-2xl p-2 text-white shadow transition-colors ${isCurrent ? 'bg-lime-700/90 ring-4 ring-lime-300' : 'bg-black/30'}`}
+      className={`${compact ? 'w-[46vw] min-w-[150px] max-w-[200px] shrink-0 snap-start' : 'min-w-[180px] flex-1'} rounded-2xl p-2 text-white shadow transition-colors ${isCurrent ? 'bg-lime-700/90 ring-4 ring-lime-300' : 'bg-black/30'}`}
     >
       <div className="mb-1 flex items-center justify-between gap-2">
         <div className="truncate font-bold">

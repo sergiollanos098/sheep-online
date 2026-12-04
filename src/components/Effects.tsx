@@ -52,7 +52,7 @@ function FxView({ fx }: { fx: Fx }) {
     case 'stamp':
       return (
         <div className="fx-stamp absolute -translate-x-1/2 -translate-y-1/2" style={{ left: fx.x, top: fx.y }}>
-          <div className="rounded-2xl border-8 border-red-600 bg-white/90 px-6 py-2 text-4xl font-black uppercase tracking-wider text-red-600 shadow-2xl">
+          <div className="whitespace-nowrap rounded-2xl border-4 border-red-600 bg-white/90 px-4 py-1 text-2xl font-black sm:border-8 sm:px-6 sm:py-2 sm:text-4xl uppercase tracking-wider text-red-600 shadow-2xl">
             ✋ {fx.text ?? '¡Ni hablar!'}
           </div>
         </div>
@@ -81,7 +81,7 @@ function FxView({ fx }: { fx: Fx }) {
     case 'banner':
       return (
         <div className="fx-banner absolute left-0 right-0 flex justify-center" style={{ top: fx.y }}>
-          <div className="rounded-full border-4 border-white bg-gradient-to-r from-lime-500 to-emerald-600 px-10 py-3 text-4xl font-black text-white shadow-2xl">
+          <div className="whitespace-nowrap rounded-full border-4 border-white bg-gradient-to-r from-lime-500 to-emerald-600 px-6 py-2 text-2xl font-black sm:px-10 sm:py-3 sm:text-4xl text-white shadow-2xl">
             {fx.icon} {fx.text}
           </div>
         </div>
@@ -89,7 +89,7 @@ function FxView({ fx }: { fx: Fx }) {
     case 'predator':
       return (
         <>
-          <div className="fx-run absolute text-8xl" style={{ top: fx.y - 60 }}>
+          <div className="fx-run absolute text-6xl sm:text-8xl" style={{ top: fx.y - 60 }}>
             <span className="inline-block -scale-x-100">{fx.icon ?? '🐺'}</span>
           </div>
           <div className="absolute -translate-x-1/2 -translate-y-1/2" style={{ left: fx.x, top: fx.y }}>
